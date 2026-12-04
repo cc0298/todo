@@ -507,14 +507,12 @@ document.addEventListener("pointermove", (e) => {
 function dragFrame() {
   if (!dg) return;
   dg.raf = 0;
-  /* 靠近列表上下边缘时自动滚动，拖动不中断 */
-  const lb = $("list").getBoundingClientRect();
-  const edge = 60;
-  let sc = 0;
-  if (dg.lastY < lb.top + edge) sc = -8;
-  else if (dg.lastY > lb.bottom - edge) sc = 8;
-  if (sc) { $("list").scrollTop += sc; dg.base -= sc; }
-  const dy = dg.lastY - dg.offY - dg.base;
+  let dy = dg.lastY - dg.offY - dg.base;
+  /* 硬限制：不许拖出当前列表的范围，防止跑到屏幕外 */
+  const minDy = -dg.idx * dg.h;
+  const maxDy = (dg.rows.length - dg.idx) * dg.h;
+  if (dy < minDy) dy = minDy;
+  if (dy > maxDy) dy = maxDy;
   if (Math.abs(dy) > 3) dg.moved = true;
   dg.el.style.transform = "translateY(" + dy + "px)";
   const t = Math.max(0, Math.min(dg.rows.length, Math.round(dy / dg.h) + dg.idx));
