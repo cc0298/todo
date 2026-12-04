@@ -144,16 +144,26 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
          letter-spacing: 1px; flex: none; }
 
 /* 拖拽 */
-.row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
+.row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
+.grip {
+  display: none; width: 30px; align-self: stretch; flex: none; margin-left: -6px;
+  place-items: center; color: #a3adc0; cursor: grab;
+  touch-action: none;                 /* 把手上禁止滚屏，拖动不会被浏览器抢走 */
+  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
+}
+.grip svg { width: 14px; height: 16px; stroke-width: 2; }
 .row.lift {
   position: fixed; z-index: 80; margin: 0; pointer-events: none;
   background: #fff; box-shadow: 0 8px 24px rgba(20,30,80,.28);
   animation: none; will-change: transform;
 }
-.is-dragging { cursor: grabbing; }
+.is-dragging { cursor: grabbing; touch-action: none; }
 .is-dragging, .is-dragging * { user-select: none !important; -webkit-user-select: none !important; }
-.is-dragging .list { overflow: hidden; }
-.is-dragging .row:not(.lift) { animation: none; }
+.is-dragging .list { overflow: hidden; touch-action: none; }
+.is-dragging .row:not(.lift) { animation: none; transition: transform .15s ease; }
+@media (hover: none), (pointer: coarse) {
+  .grip { display: grid; }            /* 触屏设备显示把手 */
+}
 
 .toast-wrap { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 60;
              display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
@@ -340,6 +350,7 @@ function render() {
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + t.id + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
       '<span class="txt" data-act="edit">' + esc(t.text) + '</span>' +
+      '<span class="grip" aria-label="拖动排序"><svg viewBox="0 0 14 16"><path d="M2 3h10M2 8h10M2 13h10"/></svg></span>' +
       (t.done ? "" :
         '<button class="mv" data-act="move" title="' + (t.long ? "移回短期" : "移到长期") + '">' +
           (t.long
@@ -443,33 +454,42 @@ function edit(id, text) {
   render();
 }
 
-/* ============ 长按拖拽排序（不增删节点，只用位移，避免闪烁掉帧） ============ */
-let dg = null;            /* 拖拽状态 */
-let pressTimer = null, pendingRow = null;
+/* ============ 拖拽排序 ============
+   关键：手机拖拽期间 touch-action 必须为 none，且从 pointerdown 一开始就设好，
+   否则浏览器把手势当滚屏，发出 pointercancel，导致"闪一下归位"。
+   做法：手机上有一个专用把手（三条横线），按住把手直接拖，不需要长按；
+        电脑上按住整行文字即可拖。全程不增删节点，只改 transform。 */
+let dg = null, pressTimer = null, pendingRow = null, pendingFromHandle = false;
 let startX = 0, startY = 0, suppressClick = false;
 
 $("list").addEventListener("pointerdown", (e) => {
   if (dg || (e.button !== undefined && e.button !== 0)) return;
+  const handle = e.target.closest(".grip");
   const row = e.target.closest(".row"); if (!row) return;
-  if (e.target.closest("button, input")) return;
-  startX = e.clientX; startY = e.clientY; pendingRow = row;
+  if (!handle && e.target.closest("button, input")) return;
+  const mouse = e.pointerType === "mouse";
+  startX = e.clientX; startY = e.clientY;
+  pendingRow = row;
+  if (handle || !mouse) e.preventDefault();   /* 触屏从一开始就禁滚动/选择/长按菜单 */
   clearTimeout(pressTimer);
-  pressTimer = setTimeout(() => startDrag(row, e), e.pointerType === "mouse" ? 0 : 360);
-});
+  pressTimer = setTimeout(() => startDrag(row, e), (handle || mouse) ? 0 : 380);
+}, { passive: false });
 
 $("list").addEventListener("dragstart", (e) => e.preventDefault());
+$("list").addEventListener("contextmenu", (e) => { if (dg || e.target.closest(".grip")) e.preventDefault(); });
 document.addEventListener("selectstart", (e) => { if (dg || pendingRow) e.preventDefault(); });
 
 function startDrag(row, e) {
+  if (!pendingRow) return;
   pendingRow = null;
   const r = row.getBoundingClientRect();
   const rows = Array.from($("list").querySelectorAll(".row"));
   dg = {
     el: row, idx: rows.indexOf(row), target: rows.indexOf(row),
     rows: rows.filter(x => x !== row),
-    base: r.top, offY: e.clientY - r.top, y: 0,
+    base: r.top, offY: e.clientY - r.top,
     h: r.height + (parseFloat(getComputedStyle(row).marginBottom) || 0),
-    w: r.width, left: r.left, moved: false
+    w: r.width, left: r.left, moved: false, raf: 0, lastY: e.clientY
   };
   dg.el.classList.add("lift");
   dg.el.style.width = dg.w + "px";
@@ -477,6 +497,7 @@ function startDrag(row, e) {
   dg.el.style.top = dg.base + "px";
   dg.el.style.transform = "translateY(0px)";
   document.body.classList.add("is-dragging");
+  if (navigator.vibrate) { try { navigator.vibrate(8); } catch (_) {} }
   try { dg.el.setPointerCapture(e.pointerId); } catch (_) {}
 }
 
@@ -488,22 +509,25 @@ document.addEventListener("pointermove", (e) => {
     return;
   }
   e.preventDefault();
-  const dy = e.clientY - dg.offY - dg.base;
-  if (Math.abs(dy) > 2) dg.moved = true;
-  dg.y = dy;
+  dg.lastY = e.clientY;
+  if (!dg.raf) dg.raf = requestAnimationFrame(dragFrame);
+}, { passive: false });
+
+function dragFrame() {
+  if (!dg) return;
+  dg.raf = 0;
+  const dy = dg.lastY - dg.offY - dg.base;
+  if (Math.abs(dy) > 3) dg.moved = true;
   dg.el.style.transform = "translateY(" + dy + "px)";
   const t = Math.max(0, Math.min(dg.rows.length, Math.round(dy / dg.h) + dg.idx));
   if (t !== dg.target) { dg.target = t; layoutShift(); }
-}, { passive: false });
+}
 
 function layoutShift() {
-  dg.rows.forEach((r) => {
-    const i = dg.rows.indexOf(r);
-    const before = i < dg.idx, after = i >= dg.idx;
+  dg.rows.forEach((r, i) => {
     let shift = 0;
-    if (dg.target < dg.idx && i >= dg.target && before) shift = dg.h;
-    if (dg.target > dg.idx && i <= dg.target - 1 && after) shift = -dg.h;
-    r.style.transition = "transform .16s ease";
+    if (dg.target < dg.idx && i >= dg.target && i < dg.idx) shift = dg.h;
+    if (dg.target > dg.idx && i >= dg.idx && i <= dg.target - 1) shift = -dg.h;
     r.style.transform = shift ? "translateY(" + shift + "px)" : "";
   });
 }
@@ -512,6 +536,7 @@ function endDrag(save) {
   clearTimeout(pressTimer); pendingRow = null;
   if (!dg) return;
   const d = dg; dg = null;
+  if (d.raf) cancelAnimationFrame(d.raf);
   document.body.classList.remove("is-dragging");
   if (save && d.moved) {
     const ids = d.rows.map(r => r.dataset.id);
@@ -520,11 +545,10 @@ function endDrag(save) {
     scheduleSave();
   }
   render();
-  if (d.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 120); }
+  if (d.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 150); }
 }
 document.addEventListener("pointerup", () => endDrag(true));
-document.addEventListener("pointercancel", () => endDrag(false));
-$("list").addEventListener("contextmenu", (e) => { if (dg) e.preventDefault(); });
+document.addEventListener("pointercancel", () => endDrag(true));   /* 取消也保留已拖到的位置，不归位 */
 
 /* ============ 事件 ============ */
 $("addForm").onsubmit = (e) => {
