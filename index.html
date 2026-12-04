@@ -7,35 +7,19 @@
 <title>我的待办</title>
 <style>
 :root {
-  --bg: #f3f4f8;
-  --side: #fafbfd;
-  --card: #ffffff;
-  --line: #e8eaf0;
-  --text: #1f2433;
-  --muted: #8b92a5;
-  --faint: #b8becc;
-  --brand: #5b6cf9;
-  --brand-2: #7c86f8;
-  --hover: #eef0f6;
-  --star: #f5a524;
-  --grad: linear-gradient(160deg, #5b6cf9 0%, #7c86f8 60%, #8f97f9 100%);
-}
-:root[data-theme="dark"] {
-  --bg: #12141c;
-  --side: #171a24;
-  --card: #1e222e;
-  --line: #2a2f3d;
-  --text: #eef0f6;
-  --muted: #858da3;
-  --faint: #5a6178;
-  --hover: #252a37;
-  --grad: linear-gradient(160deg, #3f4fd8 0%, #5460e0 60%, #626de8 100%);
+  --text: #2b2f36;
+  --muted: #8a93a6;
+  --faint: #8f99ab;
+  --brand: #5b6bc4;
+  --ink: #4a5468;            /* 图标灰蓝，和原版一致 */
+  --row: #eff0f6;            /* 任务行底色 */
+  --grad: linear-gradient(180deg, #5a6bbe 0%, #6477ce 38%, #7288e2 100%);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { height: 100%; margin: 0; }
 body {
-  background: var(--bg); color: var(--text);
-  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+  background: #7288e2; color: var(--text);
+  font: 15px/1.5 "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC",
         "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   overflow: hidden; -webkit-font-smoothing: antialiased;
 }
@@ -44,149 +28,146 @@ input { font: inherit; color: inherit; outline: none; border: 0; background: non
 svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8;
       stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .hide { display: none !important; }
+.list::-webkit-scrollbar { width: 5px; }
+.list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.25); border-radius: 5px; }
 
-.app { display: grid; grid-template-columns: 248px minmax(0, 1fr); height: 100dvh; }
+.app {
+  position: relative; height: 100dvh; display: flex; flex-direction: column; background: var(--grad);
+  --gut: 48px;    /* 左右留白：顶栏、任务行、底部框、背景横线共用 */
+  --rowh: 52px;   /* 任务行高 */
+  --rowgap: 2px;  /* 任务行之间的缝 */
+}
+/* 背景横线：跟着列表走，间距 = 行高 + 缝，左右边距 = 列表边距 */
+.rules { position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; z-index: 0; }
+.list { position: relative; }
+.top, .list, .add, .empty { position: relative; }
 
-/* ---------- 侧边栏 ---------- */
-.side {
-  background: var(--side); border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; padding: 18px 12px 12px;
+/* ---------- 顶栏 ---------- */
+.top { display: flex; align-items: center; gap: 14px; padding: 22px var(--gut) 20px; color: #fff; flex: none; }
+.seg { display: flex; gap: 12px; flex: 1; min-width: 0; }
+.seg button {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px;
+  height: 40px; padding: 0 16px; border-radius: 6px;
+  background: rgba(255,255,255,.12);
+  color: rgba(255,255,255,.94); font-size: 14.5px; letter-spacing: 1px; white-space: nowrap;
+  transition: background .15s, color .15s;
 }
-.me { display: flex; align-items: center; gap: 10px; padding: 2px 8px 16px; }
-.avatar {
-  width: 34px; height: 34px; border-radius: 50%; background: var(--grad); color: #fff;
-  display: grid; place-items: center; font-weight: 700; font-size: 15px; flex: none;
-}
-.me b { font-size: 15px; font-weight: 600; }
-.side-close { display: none; margin-left: auto; }
+.seg button svg { width: 16px; height: 16px; stroke-width: 1.6; }
+.seg button:hover { background: rgba(255,255,255,.20); }
+.seg button.on { background: #f4f5fa; color: var(--brand); font-weight: 600; }
+.seg .n { font-size: 11px; opacity: .5; font-variant-numeric: tabular-nums; letter-spacing: 0; }
 
-.search {
-  display: flex; align-items: center; gap: 8px; margin: 0 4px 12px;
-  background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
-}
-.search svg { width: 16px; height: 16px; color: var(--muted); }
-.search input { flex: 1; min-width: 0; padding: 8px 0; font-size: 14px; }
-.search input::placeholder { color: var(--faint); }
-
-.nav { display: flex; flex-direction: column; gap: 2px; }
-.nav button {
-  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
-  padding: 10px 12px; border-radius: 8px; color: var(--text); font-size: 14.5px;
-}
-.nav button:hover { background: var(--hover); }
-.nav button.on { background: var(--hover); font-weight: 600; color: var(--brand); }
-.nav button svg { width: 19px; height: 19px; color: var(--muted); }
-.nav button.on svg { color: var(--brand); }
-.nav .n { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-
-.foot { margin-top: auto; display: flex; flex-direction: column; gap: 6px; padding-top: 12px; }
-.sync {
-  display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 8px;
-  font-size: 12.5px; color: var(--muted); text-align: left; width: 100%;
-}
-.sync:hover { background: var(--hover); }
-.sync .led { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
-.sync .led.on { background: #10b981; }
-.sync .led.err { background: #ef4444; }
-.sync span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.foot-row { display: flex; }
-.foot-row button {
-  flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 8px; border-radius: 8px; font-size: 12.5px; color: var(--muted);
-}
-.foot-row button:hover { background: var(--hover); color: var(--text); }
-.foot-row svg { width: 15px; height: 15px; }
-
-/* ---------- 主区 ---------- */
-.main { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-.hero { background: var(--grad); color: #fff; padding: 26px 28px 22px; }
-.hero .top { display: flex; align-items: flex-start; gap: 10px; }
-.hero h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: .5px; flex: 1; }
-.hero .date { font-size: 13.5px; opacity: .85; margin-top: 2px; }
-.icon-btn { width: 36px; height: 36px; border-radius: 8px; display: grid; place-items: center;
-            color: inherit; opacity: .85; flex: none; }
+.acts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+.icon-btn { width: 36px; height: 36px; border-radius: 4px; display: grid; place-items: center;
+            color: inherit; opacity: .9; flex: none; transition: background .15s; }
+.icon-btn svg { width: 18px; height: 18px; }
 .icon-btn:hover { background: rgba(255,255,255,.16); opacity: 1; }
-#btnMenu { display: none; }
-#btnTheme { color: #fff; }
 
+/* ---------- 更多菜单 ---------- */
+.menu { position: absolute; top: 72px; right: var(--gut); z-index: 30; width: 300px; max-width: calc(100vw - 24px); padding: 8px;
+        background: #fff; border-radius: 6px;
+        box-shadow: 0 6px 24px rgba(20,30,80,.24);
+        animation: pin .14s cubic-bezier(.2,.8,.2,1); }
+.m-label { padding: 6px 12px 4px; font-size: 11px; letter-spacing: 1.5px; color: #a3abc0; }
+.m-div { height: 1px; background: #eef0f5; margin: 6px 8px; }
+.menu button { display: flex; align-items: center; gap: 11px; width: 100%; height: 38px;
+               padding: 0 12px; border-radius: 4px; font-size: 13.5px; color: var(--text);
+               text-align: left; transition: background .14s; }
+.menu button:hover { background: #f2f4f9; }
+.menu button svg { width: 16px; height: 16px; color: #8d97ad; stroke-width: 1.6; }
+.menu .m-sync { background: #f5f7fc; margin: 2px 0 0; height: auto; min-height: 44px; padding-top: 8px; padding-bottom: 8px; align-items: flex-start; }
+.menu .m-sync .led { margin-top: 7px; }
+.menu .m-sync:hover { background: #edf1fa; }
+.m-sync span:last-child { font-size: 12.5px; line-height: 1.5; }
+.led { width: 6px; height: 6px; border-radius: 50%; background: #c3cadb; flex: none; }
+.led.on { background: #34c77b; }
+.led.err { background: #ef5b5b; }
+
+/* ---------- 底部添加：半透明白 + 加号 ---------- */
 .add {
-  display: flex; align-items: center; gap: 10px; margin-top: 20px;
-  background: rgba(255,255,255,.96); border-radius: 8px; padding: 4px 12px 4px 6px;
-  box-shadow: 0 2px 10px rgba(20,30,90,.12);
+  flex: none; display: flex; align-items: center; gap: 16px; height: 52px;
+  margin: 8px var(--gut) calc(20px + env(safe-area-inset-bottom)); padding: 0 20px;
+  background: rgba(255,255,255,.82); border-radius: 4px;
+  transition: background .15s;
 }
-.add .plus {
-  width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center;
-  color: var(--brand); flex: none;
+.add:focus-within { background: #fff; }
+.add .plus { position: relative; width: 18px; height: 18px; flex: none; color: var(--ink); }
+.add .plus::before, .add .plus::after {
+  content: ""; position: absolute; left: 50%; top: 50%; background: currentColor;
+  transform: translate(-50%, -50%);
 }
-.add .plus:hover { background: var(--hover); }
-.add .plus svg { width: 19px; height: 19px; stroke-width: 2.2; }
-.add input { flex: 1; min-width: 0; padding: 10px 0; font-size: 15px; color: var(--text); }
-.add input::placeholder { color: var(--faint); }
+.add .plus::before { width: 16px; height: 1.5px; }
+.add .plus::after { width: 1.5px; height: 16px; }
+.add input { flex: 1; min-width: 0; height: 100%; font-size: 16px; color: var(--text); }
+.add input::placeholder { color: #6d7890; }
 
-.list { flex: 1; overflow-y: auto; padding: 18px 28px 40px; scrollbar-width: thin; }
+/* ---------- 任务行 ---------- */
+.list { flex: 1; overflow-y: auto; padding: 4px var(--gut) 14px; scrollbar-width: thin; }
 .row {
-  display: flex; align-items: center; gap: 12px; padding: 4px 8px 4px 12px;
-  background: var(--card); border-radius: 6px; margin-bottom: 2px;
-  box-shadow: 0 1px 2px rgba(16,24,40,.05); min-height: 46px;
-  transition: background .12s;
+  display: flex; align-items: center; gap: 18px; padding: 0 18px 0 20px;
+  background: var(--row); border-radius: 4px; margin-bottom: var(--rowgap); min-height: var(--rowh);
+  animation: rin .18s ease-out;
 }
-.row:hover { background: var(--card); }
+.row.done { opacity: 1; }
 .chk {
-  width: 21px; height: 21px; border-radius: 50%; flex: none;
-  border: 1.8px solid var(--faint); display: grid; place-items: center;
-  transition: all .18s cubic-bezier(.2,.8,.2,1);
+  width: 20px; height: 20px; border-radius: 50%; flex: none;
+  border: 1.5px solid #6e7890; display: grid; place-items: center;
+  transition: border-color .15s, background .15s;
 }
 .chk:hover { border-color: var(--brand); }
-.chk svg { width: 12px; height: 12px; stroke: #fff; stroke-width: 3; opacity: 0; transform: scale(.4);
-           transition: all .18s cubic-bezier(.2,.8,.2,1); }
+.chk svg { width: 11px; height: 11px; stroke: #fff; stroke-width: 2.4; opacity: 0; }
 .row.done .chk { background: var(--brand); border-color: var(--brand); }
-.row.done .chk svg { opacity: 1; transform: none; }
-.row .txt { flex: 1; min-width: 0; font-size: 15px; padding: 10px 0; cursor: text;
+.row.done .chk svg { opacity: 1; }
+.row .txt { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0; cursor: text;
             word-break: break-word; }
 .row.done .txt { color: var(--muted); text-decoration: line-through; }
-.row .edit { flex: 1; min-width: 0; font-size: 15px; padding: 10px 0; }
-.star { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center;
-        color: var(--faint); flex: none; }
-.star:hover { background: var(--hover); color: var(--star); }
-.star.on { color: var(--star); }
-.star.on svg { fill: var(--star); }
-.del { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center;
-       color: var(--faint); flex: none; opacity: 0; transition: opacity .12s; }
+.row .edit { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0; }
+.star { width: 30px; height: 32px; display: grid; place-items: center; color: var(--ink); flex: none; }
+.star svg { width: 18px; height: 18px; stroke-width: 1.2; }
+.star:hover { color: var(--brand); }
+.star.on { color: var(--brand); }
+.star.on svg { fill: var(--brand); stroke-width: 0; }
+.del { height: 32px; min-width: 30px; padding: 0 6px; border-radius: 4px; display: grid; place-items: center;
+       color: var(--ink); flex: none; opacity: 0; transition: opacity .12s; }
 .row:hover .del { opacity: 1; }
-.del:hover { background: #fdecec; color: #e5484d; }
-.del svg { width: 16px; height: 16px; }
+.del:hover { background: #fbe9e9; color: #d94a4a; }
+.del svg { width: 15px; height: 15px; stroke-width: 1.4; }
+.del.arm { opacity: 1; background: #e5484d; color: #fff; font-size: 12px; font-weight: 600; }
+.del.arm:hover { background: #d1383d; }
+.mv { width: 30px; height: 32px; border-radius: 4px; display: grid; place-items: center;
+      color: var(--ink); flex: none; opacity: 0; transition: opacity .12s; }
+.row:hover .mv { opacity: 1; }
+.mv:hover { color: var(--brand); }
+.mv svg { width: 15px; height: 15px; stroke-width: 1.4; }
 
-.empty { text-align: center; color: var(--muted); padding: 56px 20px; font-size: 14px; }
+.empty { text-align: center; color: rgba(255,255,255,.8); padding: 56px 20px; font-size: 14px;
+         letter-spacing: 1px; flex: none; }
 
-.toast-wrap { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60;
+.toast-wrap { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 60;
              display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
-.toast { display: flex; align-items: center; gap: 14px; pointer-events: auto; background: #1f2433;
-         color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 14px;
-         box-shadow: 0 8px 24px rgba(0,0,0,.22); animation: tin .25s cubic-bezier(.2,.8,.2,1); }
-.toast button { color: #a9b6ff; font-weight: 600; font-size: 14px; }
-@keyframes tin { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
-
-.mask { position: fixed; inset: 0; background: rgba(15,18,32,.4); z-index: 40; opacity: 0;
-        pointer-events: none; transition: opacity .2s; }
-.mask.on { opacity: 1; pointer-events: auto; }
+.toast { display: flex; align-items: center; gap: 14px; pointer-events: auto;
+         background: #2b3040; color: #fff; padding: 10px 18px; border-radius: 4px; font-size: 14px;
+         box-shadow: 0 6px 20px rgba(15,22,60,.28); animation: tin .2s ease-out; }
+.toast button { color: #b3beff; font-weight: 600; font-size: 14px; }
+@keyframes tin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes rin { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pin { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
 /* ---------- 响应式 ---------- */
+@media (min-width: 1500px) {
+  .app { --gut: 64px; }
+}
 @media (max-width: 820px) {
-  .app { grid-template-columns: minmax(0, 1fr); }
-  .side {
-    position: fixed; top: 0; left: 0; bottom: 0; width: min(280px, 84vw); z-index: 50;
-    transform: translateX(-102%); transition: transform .26s cubic-bezier(.2,.8,.2,1);
-    box-shadow: 0 12px 40px rgba(0,0,0,.18);
-  }
-  .side.open { transform: none; }
-  .side-close { display: grid; }
-  #btnMenu { display: grid; }
-  .hero { padding: 18px 16px 16px; }
-  .hero h1 { font-size: 25px; }
-  .list { padding: 14px 12px 40px; }
-  .del { opacity: 1; }
-  .add { margin-top: 16px; }
-  .add input { font-size: 16px; }
+  .app { --gut: 12px; --rowh: 50px; }
+  .top { padding-top: 16px; padding-bottom: 14px; gap: 10px; }
+  .seg { gap: 8px; }
+  .seg button { padding: 0 8px; font-size: 13px; height: 36px; gap: 5px; letter-spacing: .5px; }
+  .list { padding-top: 4px; padding-bottom: 8px; }
+  .row { gap: 14px; padding: 0 10px 0 16px; }
+  .add { margin-top: 4px; margin-bottom: calc(14px + env(safe-area-inset-bottom)); height: 50px; }
+  .del, .mv { opacity: 1; }
+  .menu { top: 60px; right: 12px; }
+  .toast-wrap { bottom: 80px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -194,60 +175,35 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 <body>
 
 <div class="app">
-  <aside class="side" id="side">
-    <div class="me">
-      <div class="avatar">我</div>
-      <b>我的待办</b>
-      <button class="icon-btn side-close" id="btnSideClose" aria-label="关闭">
-        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
-    </div>
-
-    <div class="search">
-      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-      <input id="search" placeholder="搜索" autocomplete="off">
-    </div>
-
-    <nav class="nav" id="nav">
-      <button data-v="day"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>我的一天<span class="n"></span></button>
-      <button data-v="star"><svg viewBox="0 0 24 24"><path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/></svg>重要<span class="n"></span></button>
-      <button data-v="all"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>任务<span class="n"></span></button>
-      <button data-v="done"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>已完成<span class="n"></span></button>
+  <header class="top">
+    <nav class="seg" id="seg">
+      <button data-v="open" class="on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></svg>短期任务<span class="n"></span></button>
+      <button data-v="long"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>长期任务<span class="n"></span></button>
+      <button data-v="done"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.6 2.6 5-5.4"/></svg>完成任务<span class="n"></span></button>
     </nav>
-
-    <div class="foot">
-      <button class="sync" id="btnSync"><span class="led" id="led"></span><span id="syncText">未登录</span></button>
-      <div class="foot-row">
-        <button id="btnTheme"><svg viewBox="0 0 24 24" id="themeIcon"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg><span id="themeTxt">深色</span></button>
-        <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>导出</button>
-      </div>
+    <div class="acts">
+      <button class="icon-btn" id="btnMore" aria-label="更多">
+        <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" style="fill:currentColor;stroke:none"/><circle cx="12" cy="12" r="1.5" style="fill:currentColor;stroke:none"/><circle cx="19" cy="12" r="1.5" style="fill:currentColor;stroke:none"/></svg></button>
     </div>
-  </aside>
+  </header>
 
-  <main class="main">
-    <header class="hero">
-      <div class="top">
-        <button class="icon-btn" id="btnMenu" aria-label="菜单">
-          <svg viewBox="0 0 24 24"><path d="M3 12h18M3 6h18M3 18h18"/></svg></button>
-        <div style="flex:1;min-width:0">
-          <h1 id="title">我的一天</h1>
-          <div class="date" id="sub"></div>
-        </div>
-        <button class="icon-btn" id="btnTheme2" aria-label="主题">
-          <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></button>
-      </div>
-      <form class="add" id="addForm" autocomplete="off">
-        <button class="plus" type="submit" aria-label="添加">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-        <input id="input" placeholder="添加任务" maxlength="300" enterkeyhint="done">
-      </form>
-    </header>
+  <div class="list" id="list"></div>
+  <div class="rules" id="rules"></div>
+  <div class="empty hide" id="empty"></div>
 
-    <div class="list" id="list"></div>
-    <div class="empty hide" id="empty"></div>
-  </main>
+  <form class="add" id="addForm" autocomplete="off">
+    <button class="plus" type="submit" aria-label="添加"></button>
+    <input id="input" placeholder="添加任务" maxlength="300" enterkeyhint="done">
+  </form>
+
+  <div class="menu hide" id="menu">
+    <div class="m-label">云端同步</div>
+    <button class="m-sync" id="btnSync"><span class="led" id="led"></span><span id="syncText">未登录</span></button>
+    <div class="m-div"></div>
+    <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>导出备份</button>
+  </div>
 </div>
 
-<div class="mask" id="mask"></div>
 <div class="toast-wrap" id="toasts"></div>
 
 <script src="./msal.min.js"></script>
@@ -267,7 +223,7 @@ const WD = ["日","一","二","三","四","五","六"];
 /* ============ 数据 ============ */
 const LS = "todo.v3";
 let S = { v: 3, tasks: [], settings: { theme: "auto" } };
-let ui = { view: "day", q: "" };
+let ui = { view: "open" };
 let signedIn = false, account = null, msalApp = null, saveTimer = null, saving = false, dirty = false;
 
 function normalize(d) {
@@ -275,7 +231,7 @@ function normalize(d) {
     v: 3,
     tasks: Array.isArray(d.tasks) ? d.tasks.map(t => ({
       id: t.id || uid(), text: String(t.text || ""), done: !!t.done,
-      star: !!(t.star || (t.priority && t.priority >= 3)),
+      star: !!(t.star || (t.priority && t.priority >= 3)), long: !!t.long,
       createdAt: t.createdAt || Date.now(), doneAt: t.doneAt || null
     })).filter(t => t.text) : [],
     settings: Object.assign({ theme: "auto" }, d.settings || {})
@@ -303,15 +259,15 @@ async function cloudLoad() {
 }
 async function cloudSave() {
   if (!signedIn || saving) return;
-  saving = true; setSync("off", "正在同步…");
+  saving = true; setSync("off", "正在同步到云盘…");
   try {
     const tk = await getToken(); if (!tk) return;
     const r = await fetch(GRAPH, { method: "PUT",
       headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" },
       body: JSON.stringify(S) });
     if (!r.ok) throw new Error("保存失败 " + r.status);
-    dirty = false; setSync("on", "已同步");
-  } catch (e) { setSync("err", "同步失败"); }
+    dirty = false; setSync("on", "已同步到云盘");
+  } catch (e) { setSync("err", "同步失败 · 数据还在本机"); }
   finally { saving = false; }
 }
 function scheduleSave() {
@@ -322,15 +278,15 @@ function scheduleSave() {
 }
 async function syncFromCloud(tip) {
   if (!signedIn) return;
-  setSync("off", "正在读取…");
+  setSync("off", "正在读取云盘…");
   try {
     const cloud = await cloudLoad();
     if (cloud === undefined) return;
-    if (cloud === null) { setSync("off", "上传中…"); await cloudSave(); return; }
+    if (cloud === null) { setSync("off", "正在上传到云盘…"); await cloudSave(); return; }
     S = cloud; localSave(); dirty = false; render();
-    setSync("on", "已同步");
+    setSync("on", "已同步到云盘");
     if (tip) toast("已是最新");
-  } catch (e) { setSync("err", "读取失败"); }
+  } catch (e) { setSync("err", "读取云盘失败 · 请重试"); }
 }
 function setSync(state, text) { $("led").className = "led " + state; $("syncText").textContent = text; }
 
@@ -345,22 +301,13 @@ function toast(msg, undo) {
 }
 
 /* ============ 视图 ============ */
-const META = {
-  day:  ["我的一天", () => { const d = new Date(); return (d.getMonth()+1) + "月" + d.getDate() + "日 星期" + WD[d.getDay()]; }],
-  star: ["重要", () => "加了星标的任务"],
-  all:  ["任务", () => "所有任务"],
-  done: ["已完成", () => "做完的都在这"]
-};
 function tasksOf(v) {
-  if (v === "day")  return S.tasks.filter(t => !t.done);
-  if (v === "star") return S.tasks.filter(t => t.star && !t.done);
   if (v === "done") return S.tasks.filter(t => t.done);
-  return S.tasks.slice();
+  if (v === "long") return S.tasks.filter(t => !t.done && t.long);
+  return S.tasks.filter(t => !t.done && !t.long);
 }
 function shown() {
-  let arr = tasksOf(ui.view);
-  if (ui.q) { const q = ui.q.toLowerCase(); arr = arr.filter(t => t.text.toLowerCase().includes(q)); }
-  return arr.slice().sort((a, b) => {
+  return tasksOf(ui.view).slice().sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1;
     if (a.star !== b.star) return a.star ? -1 : 1;
     return b.createdAt - a.createdAt;
@@ -369,46 +316,69 @@ function shown() {
 
 /* ============ 渲染 ============ */
 function render() {
-  document.querySelectorAll("#nav button").forEach(b => {
+  document.querySelectorAll("#seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.v === ui.view);
-    const n = tasksOf(b.dataset.v).length;
-    b.querySelector(".n").textContent = n || "";
+    b.querySelector(".n").textContent = tasksOf(b.dataset.v).length || "";
   });
-
-  const m = META[ui.view];
-  $("title").textContent = m[0];
-  $("sub").textContent = m[1]();
 
   const arr = shown();
   $("list").innerHTML = arr.map(t =>
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + t.id + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
       '<span class="txt" data-act="edit">' + esc(t.text) + '</span>' +
+      (t.done ? "" :
+        '<button class="mv" data-act="move" title="' + (t.long ? "移回短期" : "移到长期") + '">' +
+          '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg></button>') +
       '<button class="star' + (t.star ? " on" : "") + '" data-act="star" aria-label="重要">' +
         '<svg viewBox="0 0 24 24"><path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/></svg></button>' +
-      '<button class="del" data-act="del" aria-label="删除"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>' +
+      (t.done ?
+        '<button class="del' + (armId === t.id ? " arm" : "") + '" data-act="del">' +
+          (armId === t.id ? '<span>删除?</span>' : '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>') +
+        '</button>' : "") +
     '</div>').join("");
 
-  $("empty").classList.toggle("hide", arr.length > 0);
-  $("empty").textContent = ui.q ? "没有找到" : ui.view === "done" ? "还没有完成的任务" : "这里还没有任务";
+  $("empty").classList.add("hide");
+  $("input").placeholder = ui.view === "long" ? "添加长期任务" : "添加任务";
+  layoutRules();
   applyTheme();
 }
 
-function applyTheme() {
-  const p = S.settings.theme;
-  const dark = p === "dark" || (p === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-  $("themeTxt").textContent = dark ? "浅色" : "深色";
-  $("themeIcon").innerHTML = dark
-    ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
-    : '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>';
+/* 让背景横线的左右宽度、上下间距都和任务行完全一致，
+   并且第一道线正好接在最后一条任务下面 */
+function layoutRules() {
+  const app = document.querySelector(".app");
+  const list = $("list"), rules = $("rules");
+  const first = list.querySelector(".row");
+  const cs = getComputedStyle(list);
+  const pl = parseFloat(cs.paddingLeft), pt = parseFloat(cs.paddingTop);
+  let step, y0;
+  if (first) {
+    const rh = first.getBoundingClientRect().height;
+    const gap = parseFloat(getComputedStyle(first).marginBottom) || 0;
+    step = rh + gap;
+    y0 = list.offsetTop + pt + first.offsetTop + rh;   /* 最后一行底 + 缝 = 下一行位置 */
+    const n = list.querySelectorAll(".row").length;
+    y0 = list.offsetTop + pt + n * step - gap;
+  } else {
+    step = 54; y0 = list.offsetTop + pt;
+  }
+  const bottom = app.clientHeight - list.offsetTop - list.clientHeight + 4;
+  rules.style.left = pl + "px";
+  rules.style.right = pl + "px";
+  rules.style.top = y0 + "px";
+  rules.style.bottom = Math.max(0, bottom) + "px";
+  rules.style.background = "repeating-linear-gradient(to bottom," +
+    " rgba(255,255,255,.07) 0px, rgba(255,255,255,.07) 1px," +
+    " rgba(50,70,150,.05) 1px, rgba(50,70,150,.05) 2px," +
+    " transparent 2px, transparent " + step + "px)";
 }
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+function applyTheme() {}
 
 /* ============ 操作 ============ */
 function addTask(text) {
   text = text.trim(); if (!text) return false;
-  S.tasks.unshift({ id: uid(), text, done: false, star: false, createdAt: Date.now(), doneAt: null });
+  S.tasks.unshift({ id: uid(), text, done: false, star: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null });
   scheduleSave(); render(); return true;
 }
 function toggle(id) {
@@ -420,9 +390,22 @@ function star(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   t.star = !t.star; scheduleSave(); render();
 }
-function remove(id) {
-  const snap = S.tasks.slice();
+function move(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
+  t.long = !t.long;
+  scheduleSave(); render();
+  toast(t.long ? "已移到长期" : "已移回短期");
+}
+let armId = null, armTimer = null;
+function remove(id) {
+  if (armId !== id) {
+    clearTimeout(armTimer); armId = id;
+    render();
+    armTimer = setTimeout(() => { armId = null; render(); }, 4000);
+    return;
+  }
+  clearTimeout(armTimer); armId = null;
+  const snap = S.tasks.slice();
   S.tasks = S.tasks.filter(x => x.id !== id);
   scheduleSave(); render();
   toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
@@ -449,6 +432,7 @@ $("list").onclick = (e) => {
   const a = act ? act.dataset.act : null;
   if (a === "toggle") return toggle(id);
   if (a === "star") return star(id);
+  if (a === "move") return move(id);
   if (a === "del") return remove(id);
   if (a === "edit") {
     const span = row.querySelector(".txt");
@@ -466,24 +450,15 @@ $("list").onclick = (e) => {
   }
 };
 
-$("nav").onclick = (e) => {
+$("seg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  ui.view = b.dataset.v; closeSide(); render();
+  ui.view = b.dataset.v; armId = null; clearTimeout(armTimer); render();
 };
-$("search").oninput = (e) => { ui.q = e.target.value.trim(); render(); };
 
-function openSide() { $("side").classList.add("open"); $("mask").classList.add("on"); }
-function closeSide() { $("side").classList.remove("open"); $("mask").classList.remove("on"); }
-$("btnMenu").onclick = openSide;
-$("btnSideClose").onclick = $("mask").onclick = closeSide;
-
-function cycleTheme() {
-  const order = ["auto", "light", "dark"];
-  S.settings.theme = order[(order.indexOf(S.settings.theme) + 1) % 3];
-  scheduleSave(); applyTheme();
-  toast({ auto: "跟随系统", light: "浅色", dark: "深色" }[S.settings.theme]);
-}
-$("btnTheme").onclick = $("btnTheme2").onclick = cycleTheme;
+$("btnMore").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("hide"); };
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#menu")) $("menu").classList.add("hide");
+});
 
 $("btnExport").onclick = () => {
   const d = new Date();
@@ -493,9 +468,11 @@ $("btnExport").onclick = () => {
   a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   toast("已导出");
+  $("menu").classList.add("hide");
 };
 
 $("btnSync").onclick = async () => {
+  $("menu").classList.add("hide");
   if (!CLIENT_ID) return toast("还没填入 Client ID");
   if (!signedIn) return login();
   if (dirty) { await cloudSave(); return; }
@@ -504,10 +481,9 @@ $("btnSync").onclick = async () => {
 
 document.addEventListener("keydown", (e) => {
   const typing = ["input", "textarea"].includes((e.target.tagName || "").toLowerCase());
-  if (e.key === "Escape") { closeSide(); if (typing) e.target.blur(); return; }
+  if (e.key === "Escape") { if (typing) e.target.blur(); return; }
   if (typing) return;
   if (e.key === "n" || e.key === "N") { e.preventDefault(); $("input").focus(); }
-  if (e.key === "/") { e.preventDefault(); openSide(); $("search").focus(); }
 });
 
 /* ============ 登录 ============ */
@@ -519,7 +495,7 @@ async function login() {
 async function initAuth() {
   const local = localLoad(); if (local) S = local;
   render();
-  if (!CLIENT_ID) { setSync("", "未登录 · 数据只存本机"); return; }
+  if (!CLIENT_ID) { setSync("", "未登录 · 数据只存在这台设备上"); return; }
   try {
     msalApp = new msal.PublicClientApplication({
       auth: { clientId: CLIENT_ID, authority: "https://login.microsoftonline.com/consumers",
@@ -529,9 +505,9 @@ async function initAuth() {
     await msalApp.initialize();
     const r = await msalApp.handleRedirectPromise();
     account = (r && r.account) || msalApp.getAllAccounts()[0] || null;
-  } catch (e) { setSync("err", "登录组件出错"); return; }
+  } catch (e) { setSync("err", "登录失败 · 请重试"); return; }
   if (account) { signedIn = true; await syncFromCloud(false); }
-  else setSync("", "点这里登录 OneDrive");
+  else setSync("", "点这里登录微软账号，登录后自动同步");
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && signedIn && !dirty) syncFromCloud(false);
@@ -539,6 +515,7 @@ document.addEventListener("visibilitychange", () => {
 
 render();
 initAuth();
+window.addEventListener("resize", layoutRules);
 </script>
 </body>
 </html>
