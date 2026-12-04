@@ -143,14 +143,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .empty { text-align: center; color: rgba(255,255,255,.8); padding: 56px 20px; font-size: 14px;
          letter-spacing: 1px; flex: none; }
 
-/* 拖拽 */
+/* 拖拽：把手常显，电脑手机一致 */
 .row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
 .grip {
-  display: none; width: 30px; align-self: stretch; flex: none; margin-left: -6px;
-  place-items: center; color: #a3adc0; cursor: grab;
-  touch-action: none;                 /* 把手上禁止滚屏，拖动不会被浏览器抢走 */
+  order: -1; display: grid; width: 26px; align-self: stretch; flex: none; margin-left: -8px;
+  place-items: center; color: #a8b1c4; cursor: grab;
+  touch-action: none;
   -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
 }
+.grip:hover { color: var(--brand); }
 .grip svg { width: 14px; height: 16px; stroke-width: 2; }
 .row.lift {
   position: fixed; z-index: 80; margin: 0; pointer-events: none;
@@ -162,7 +163,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .is-dragging .list { overflow: hidden; touch-action: none; }
 .is-dragging .row:not(.lift) { animation: none; transition: transform .15s ease; }
 @media (hover: none), (pointer: coarse) {
-  .grip { display: grid; }            /* 触屏设备显示把手 */
+  .grip { width: 32px; }              /* 触屏上把手加宽，好点 */
 }
 
 .toast-wrap { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 60;
@@ -455,33 +456,16 @@ function edit(id, text) {
 }
 
 /* ============ 拖拽排序 ============
-   关键：手机拖拽期间 touch-action 必须为 none，且从 pointerdown 一开始就设好，
-   否则浏览器把手势当滚屏，发出 pointercancel，导致"闪一下归位"。
-   做法：手机上有一个专用把手（三条横线），按住把手直接拖，不需要长按；
-        电脑上按住整行文字即可拖。全程不增删节点，只改 transform。 */
-let dg = null, pressTimer = null, pendingRow = null, pendingFromHandle = false;
-let startX = 0, startY = 0, suppressClick = false;
+   只有把手（三条横线）能拖，电脑手机同一套逻辑。
+   把手 touch-action:none，浏览器不会把手势当滚屏，所以不会闪断。
+   拖动过程只改 transform，不增删节点；松手一次性写回顺序。 */
+let dg = null, suppressClick = false;
 
 $("list").addEventListener("pointerdown", (e) => {
   if (dg || (e.button !== undefined && e.button !== 0)) return;
-  const handle = e.target.closest(".grip");
-  const row = e.target.closest(".row"); if (!row) return;
-  if (!handle && e.target.closest("button, input")) return;
-  const mouse = e.pointerType === "mouse";
-  startX = e.clientX; startY = e.clientY;
-  pendingRow = row;
-  if (handle || !mouse) e.preventDefault();   /* 触屏从一开始就禁滚动/选择/长按菜单 */
-  clearTimeout(pressTimer);
-  pressTimer = setTimeout(() => startDrag(row, e), (handle || mouse) ? 0 : 380);
-}, { passive: false });
-
-$("list").addEventListener("dragstart", (e) => e.preventDefault());
-$("list").addEventListener("contextmenu", (e) => { if (dg || e.target.closest(".grip")) e.preventDefault(); });
-document.addEventListener("selectstart", (e) => { if (dg || pendingRow) e.preventDefault(); });
-
-function startDrag(row, e) {
-  if (!pendingRow) return;
-  pendingRow = null;
+  const grip = e.target.closest(".grip"); if (!grip) return;   /* 只有把手触发 */
+  const row = grip.closest(".row"); if (!row) return;
+  e.preventDefault();
   const r = row.getBoundingClientRect();
   const rows = Array.from($("list").querySelectorAll(".row"));
   dg = {
@@ -491,23 +475,22 @@ function startDrag(row, e) {
     h: r.height + (parseFloat(getComputedStyle(row).marginBottom) || 0),
     w: r.width, left: r.left, moved: false, raf: 0, lastY: e.clientY
   };
-  dg.el.classList.add("lift");
-  dg.el.style.width = dg.w + "px";
-  dg.el.style.left = dg.left + "px";
-  dg.el.style.top = dg.base + "px";
-  dg.el.style.transform = "translateY(0px)";
+  row.classList.add("lift");
+  row.style.width = dg.w + "px";
+  row.style.left = dg.left + "px";
+  row.style.top = dg.base + "px";
+  row.style.transform = "translateY(0px)";
   document.body.classList.add("is-dragging");
   if (navigator.vibrate) { try { navigator.vibrate(8); } catch (_) {} }
-  try { dg.el.setPointerCapture(e.pointerId); } catch (_) {}
-}
+  try { row.setPointerCapture(e.pointerId); } catch (_) {}
+}, { passive: false });
+
+$("list").addEventListener("dragstart", (e) => e.preventDefault());
+$("list").addEventListener("contextmenu", (e) => { if (e.target.closest(".grip") || dg) e.preventDefault(); });
+document.addEventListener("selectstart", (e) => { if (dg) e.preventDefault(); });
 
 document.addEventListener("pointermove", (e) => {
-  if (!dg) {
-    if (pendingRow && Math.hypot(e.clientX - startX, e.clientY - startY) > 8) {
-      clearTimeout(pressTimer); pendingRow = null;
-    }
-    return;
-  }
+  if (!dg) return;
   e.preventDefault();
   dg.lastY = e.clientY;
   if (!dg.raf) dg.raf = requestAnimationFrame(dragFrame);
@@ -532,23 +515,22 @@ function layoutShift() {
   });
 }
 
-function endDrag(save) {
-  clearTimeout(pressTimer); pendingRow = null;
+function endDrag() {
   if (!dg) return;
   const d = dg; dg = null;
   if (d.raf) cancelAnimationFrame(d.raf);
   document.body.classList.remove("is-dragging");
-  if (save && d.moved) {
+  if (d.moved) {
     const ids = d.rows.map(r => r.dataset.id);
     ids.splice(d.target, 0, d.el.dataset.id);
     ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.order = i + 1; });
     scheduleSave();
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 150);
   }
   render();
-  if (d.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 150); }
 }
-document.addEventListener("pointerup", () => endDrag(true));
-document.addEventListener("pointercancel", () => endDrag(true));   /* 取消也保留已拖到的位置，不归位 */
+document.addEventListener("pointerup", endDrag);
+document.addEventListener("pointercancel", endDrag);
 
 /* ============ 事件 ============ */
 $("addForm").onsubmit = (e) => {
