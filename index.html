@@ -106,7 +106,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .row {
   display: flex; align-items: center; gap: 18px; padding: 0 18px 0 20px;
   background: var(--row); border-radius: 4px; margin-bottom: var(--rowgap); min-height: var(--rowh);
-  animation: rin .18s ease-out;
 }
 .row.done { opacity: 1; }
 .chk {
@@ -519,15 +518,27 @@ function endDrag() {
   if (!dg) return;
   const d = dg; dg = null;
   if (d.raf) cancelAnimationFrame(d.raf);
-  document.body.classList.remove("is-dragging");
-  if (d.moved) {
-    const ids = d.rows.map(r => r.dataset.id);
-    ids.splice(d.target, 0, d.el.dataset.id);
-    ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.order = i + 1; });
-    scheduleSave();
-    suppressClick = true; setTimeout(() => { suppressClick = false; }, 150);
-  }
-  render();
+  if (!d.moved) { document.body.classList.remove("is-dragging"); render(); return; }
+
+  /* 先把顺序写回数据，不立刻重绘，避免"松手跳一下" */
+  const ids = d.rows.map(r => r.dataset.id);
+  ids.splice(d.target, 0, d.el.dataset.id);
+  ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.order = i + 1; });
+  scheduleSave();
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 200);
+
+  /* 1) 其他行平滑收回原位 */
+  d.rows.forEach(r => { r.style.transition = "transform .18s ease"; r.style.transform = "translateY(0px)"; });
+  /* 2) 被拖的行保持 fixed 定位，平滑滑到目标位置 */
+  const dy = (d.target - d.idx) * d.h;
+  d.el.style.transition = "transform .18s ease, box-shadow .18s ease";
+  d.el.style.transform = "translateY(" + dy + "px)";
+  d.el.style.boxShadow = "none";
+  /* 3) 等滑到位再重绘，视觉上没有跳变 */
+  setTimeout(() => {
+    document.body.classList.remove("is-dragging");
+    render();
+  }, 190);
 }
 document.addEventListener("pointerup", endDrag);
 document.addEventListener("pointercancel", endDrag);
