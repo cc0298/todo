@@ -121,11 +121,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
             word-break: break-word; }
 .row.done .txt { color: var(--muted); text-decoration: line-through; }
 .row .edit { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0; }
-.star { width: 30px; height: 32px; display: grid; place-items: center; color: var(--ink); flex: none; }
-.star svg { width: 18px; height: 18px; stroke-width: 1.2; }
-.star:hover { color: var(--brand); }
-.star.on { color: var(--brand); }
-.star.on svg { fill: var(--brand); stroke-width: 0; }
 .del { height: 32px; min-width: 30px; padding: 0 6px; border-radius: 4px; display: grid; place-items: center;
        color: var(--ink); flex: none; opacity: 0; transition: opacity .12s; }
 .row:hover .del { opacity: 1; }
@@ -133,25 +128,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .del svg { width: 15px; height: 15px; stroke-width: 1.4; }
 .del.arm { opacity: 1; background: #e5484d; color: #fff; font-size: 12px; font-weight: 600; }
 .del.arm:hover { background: #d1383d; }
-.mv { width: 30px; height: 32px; border-radius: 4px; display: grid; place-items: center;
-      color: var(--ink); flex: none; opacity: 0; transition: opacity .12s; }
-.row:hover .mv { opacity: 1; }
-.mv:hover { color: var(--brand); }
-.mv svg { width: 15px; height: 15px; stroke-width: 1.4; }
 
 .empty { text-align: center; color: rgba(255,255,255,.8); padding: 56px 20px; font-size: 14px;
          letter-spacing: 1px; flex: none; }
 
-/* 拖拽：把手常显，电脑手机一致 */
-.row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
-.grip {
-  order: -1; display: grid; width: 26px; align-self: stretch; flex: none; margin-left: -8px;
-  place-items: center; color: #a8b1c4; cursor: grab;
-  touch-action: none;
-  -webkit-touch-callout: none; user-select: none; -webkit-user-select: none;
-}
-.grip:hover { color: var(--brand); }
-.grip svg { width: 14px; height: 16px; stroke-width: 2; }
+/* 任务空白区域可排序：手机长按，电脑按住直接拖 */
+.row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; cursor: grab; }
+.chk, .del { touch-action: manipulation; cursor: pointer; }
 .row.lift {
   position: fixed; z-index: 80; margin: 0; pointer-events: none;
   background: #fff; box-shadow: 0 8px 24px rgba(20,30,80,.28);
@@ -161,9 +144,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .is-dragging, .is-dragging * { user-select: none !important; -webkit-user-select: none !important; }
 .is-dragging .list { overflow: hidden; touch-action: none; }
 .is-dragging .row:not(.lift) { animation: none; transition: transform .15s ease; }
-@media (hover: none), (pointer: coarse) {
-  .grip { width: 32px; }              /* 触屏上把手加宽，好点 */
-}
 
 .toast-wrap { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 60;
              display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
@@ -187,7 +167,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .list { padding-top: 4px; padding-bottom: 8px; }
   .row { gap: 14px; padding: 0 10px 0 16px; }
   .add { margin-top: 4px; margin-bottom: calc(14px + env(safe-area-inset-bottom)); height: 50px; }
-  .del, .mv { opacity: 1; }
+  .del { opacity: 1; }
   .menu { top: 60px; right: 12px; }
   .toast-wrap { bottom: 80px; }
 }
@@ -253,8 +233,7 @@ function normalize(d) {
     v: 3,
     tasks: Array.isArray(d.tasks) ? d.tasks.map(t => ({
       id: t.id || uid(), text: String(t.text || ""), done: !!t.done,
-      star: !!(t.star || (t.priority && t.priority >= 3)), long: !!t.long,
-      createdAt: t.createdAt || Date.now(), doneAt: t.doneAt || null,
+      long: !!t.long, createdAt: t.createdAt || Date.now(), doneAt: t.doneAt || null,
       order: (typeof t.order === "number") ? t.order : 0
     })).filter(t => t.text) : [],
     settings: Object.assign({ theme: "auto" }, d.settings || {})
@@ -333,7 +312,6 @@ function shown() {
   return tasksOf(ui.view).slice().sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1;
     if ((a.order || 0) !== (b.order || 0)) return (a.order || 0) - (b.order || 0);
-    if (a.star !== b.star) return a.star ? -1 : 1;
     return b.createdAt - a.createdAt;
   });
 }
@@ -350,17 +328,8 @@ function render() {
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + t.id + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
       '<span class="txt" data-act="edit">' + esc(t.text) + '</span>' +
-      '<span class="grip" aria-label="拖动排序"><svg viewBox="0 0 14 16"><path d="M2 3h10M2 8h10M2 13h10"/></svg></span>' +
-      (t.done ? "" :
-        '<button class="mv" data-act="move" title="' + (t.long ? "移回短期" : "移到长期") + '">' +
-          (t.long
-            ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></svg>'
-            : '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>') +
-        '</button>') +
-      '<button class="star' + (t.star ? " on" : "") + '" data-act="star" aria-label="重要">' +
-        '<svg viewBox="0 0 24 24"><path d="M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/></svg></button>' +
       (t.done ?
-        '<button class="del' + (armId === t.id ? " arm" : "") + '" data-act="del" title="长按删除">' +
+        '<button class="del' + (armId === t.id ? " arm" : "") + '" data-act="del" title="双击删除" aria-label="双击删除">' +
           (armId === t.id ? '<span>删除?</span>' : '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>') +
         '</button>' : "") +
     '</div>').join("");
@@ -406,7 +375,7 @@ function applyTheme() {}
 /* ============ 操作 ============ */
 function addTask(text) {
   text = text.trim(); if (!text) return false;
-  S.tasks.unshift({ id: uid(), text, done: false, star: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null });
+  S.tasks.unshift({ id: uid(), text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null });
   scheduleSave(); render(); return true;
 }
 function toggle(id) {
@@ -414,39 +383,38 @@ function toggle(id) {
   t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
   scheduleSave(); render();
 }
-function star(id) {
-  const t = S.tasks.find(x => x.id === id); if (!t) return;
-  t.star = !t.star; scheduleSave(); render();
-}
-function move(id) {
-  const t = S.tasks.find(x => x.id === id); if (!t) return;
-  t.long = !t.long;
-  scheduleSave(); render();
-  toast(t.long ? "已移到长期" : "已移回短期");
-}
-let armId = null, armTimer = null, delTimer = null;
+let armId = null, armTimer = null, delTapTimer = null;
+let lastDelId = null, lastDelAt = 0;
 function remove(id) {
-  if (armId !== id) return;              /* 必须先长按出红色按钮，普通点击不删 */
+  if (armId !== id) return;              /* 先双击出红色按钮，再单击才删除 */
   clearTimeout(armTimer); armId = null;
   const snap = S.tasks.slice();
   S.tasks = S.tasks.filter(x => x.id !== id);
   scheduleSave(); render();
   toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
 }
-$("list").addEventListener("pointerdown", (e) => {
-  const d = e.target.closest(".del"); if (!d) return;
+function armDelete(id) {
+  lastDelId = null; clearTimeout(delTapTimer);
+  armId = id; render();
+  clearTimeout(armTimer);
+  armTimer = setTimeout(() => { armId = null; render(); }, 5000);
+}
+function deleteTap(id) {
+  if (armId === id) return remove(id);   /* 红色出现后，这一次单击才执行删除 */
+  const now = Date.now();
+  if (lastDelId === id && now - lastDelAt <= 500) {
+    armDelete(id);
+  } else {
+    lastDelId = id; lastDelAt = now;
+    clearTimeout(delTapTimer);
+    delTapTimer = setTimeout(() => { lastDelId = null; }, 500);
+  }
+}
+$("list").addEventListener("dblclick", (e) => {
+  const d = e.target.closest(".del"); if (!d || d.classList.contains("arm")) return;
   const row = d.closest(".row"); if (!row) return;
-  if (d.classList.contains("arm")) return;          /* 已经是红色按钮，直接走点击删除 */
-  e.preventDefault(); e.stopPropagation();
-  clearTimeout(delTimer);
-  delTimer = setTimeout(() => {
-    armId = row.dataset.id; render();
-    clearTimeout(armTimer);
-    armTimer = setTimeout(() => { armId = null; render(); }, 5000);
-  }, 500);
-}, true);
-["pointerup", "pointercancel", "pointerleave"].forEach(ev =>
-  document.addEventListener(ev, () => clearTimeout(delTimer), true));
+  e.preventDefault(); armDelete(row.dataset.id);
+});
 function edit(id, text) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   text = text.trim();
@@ -455,60 +423,125 @@ function edit(id, text) {
 }
 
 /* ============ 拖拽排序 ============
-   只有把手（三条横线）能拖，电脑手机同一套逻辑。
-   把手 touch-action:none，浏览器不会把手势当滚屏，所以不会闪断。
-   拖动过程只改 transform，不增删节点；松手一次性写回顺序。 */
-let dg = null, suppressClick = false;
+   无可见把手。电脑按住任务区域移动即拖；手机长按约 360ms 后移动。
+   两种启动方式共用下面同一套占位、让位、边界和落位逻辑。 */
+let dg = null, press = null, suppressClick = false, suppressTimer = null;
 
-$("list").addEventListener("pointerdown", (e) => {
-  if (dg || (e.button !== undefined && e.button !== 0)) return;
-  const grip = e.target.closest(".grip"); if (!grip) return;   /* 只有把手触发 */
-  const row = grip.closest(".row"); if (!row) return;
-  e.preventDefault();
-  const r = row.getBoundingClientRect();
+function draggableRow(target) {
+  const row = target.closest(".row");
+  return row && !target.closest("button, input, textarea") ? row : null;
+}
+function cancelPress() {
+  if (!press) return;
+  clearTimeout(press.timer); press = null;
+}
+function beginPress(row, id, x, y, kind) {
+  cancelPress();
+  press = { row, id, startX: x, startY: y, lastY: y, kind, timer: 0 };
+  if (kind === "touch") {
+    press.timer = setTimeout(() => { if (press && press.kind === "touch") startDrag(press); }, 360);
+  }
+}
+function startDrag(p) {
+  clearTimeout(p.timer);
+  if (press === p) press = null;
+  if (dg || !p.row.isConnected) return;
+  armId = null; lastDelId = null;
+  clearTimeout(armTimer); clearTimeout(delTapTimer);
+  const row = p.row, r = row.getBoundingClientRect();
   const rows = Array.from($("list").querySelectorAll(".row"));
   dg = {
-    el: row, idx: rows.indexOf(row), target: rows.indexOf(row),
+    el: row, id: p.id, kind: p.kind,
+    idx: rows.indexOf(row), target: rows.indexOf(row),
     rows: rows.filter(x => x !== row),
-    base: r.top, offY: e.clientY - r.top,
+    base: r.top, offY: p.startY - r.top,
     h: r.height + (parseFloat(getComputedStyle(row).marginBottom) || 0),
-    w: r.width, left: r.left, moved: false, raf: 0, lastY: e.clientY
+    w: r.width, left: r.left, moved: false, raf: 0, lastY: p.lastY
   };
-  /* 关键：留一个同高度的占位，防止抽走这一行后列表塌陷、其他行跳动 */
+  /* 占位保持列表高度；拖动中锁滚动，避免重叠和跳变。 */
   dg.holder = document.createElement("div");
   dg.holder.style.height = dg.h + "px";
   dg.holder.style.flex = "none";
   row.parentNode.insertBefore(dg.holder, row.nextSibling);
-  /* 记录滚动位置，拖动中锁死滚动，否则页面一滚，浮起的行就会和别的行重叠 */
   dg.scrollTop = $("list").scrollTop;
-  dg.winScroll = window.scrollY;
   row.classList.add("lift");
   row.style.width = dg.w + "px";
   row.style.left = dg.left + "px";
   row.style.top = dg.base + "px";
   row.style.transform = "translateY(0px)";
   document.body.classList.add("is-dragging");
-  if (navigator.vibrate) { try { navigator.vibrate(8); } catch (_) {} }
-  try { row.setPointerCapture(e.pointerId); } catch (_) {}
+  suppressClick = true; clearTimeout(suppressTimer);
+  if (p.kind === "touch" && navigator.vibrate) { try { navigator.vibrate(8); } catch (_) {} }
+  dg.raf = requestAnimationFrame(dragFrame);
+}
+
+/* 电脑 / 触控笔：按住并移动超过 5px 才开始，普通单击仍可编辑。 */
+$("list").addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "touch" || dg || (e.button !== undefined && e.button !== 0)) return;
+  const row = draggableRow(e.target); if (!row) return;
+  beginPress(row, e.pointerId, e.clientX, e.clientY, "mouse");
+});
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch") return;
+  if (dg && dg.kind === "mouse" && dg.id === e.pointerId) {
+    if (e.cancelable) e.preventDefault();
+    dg.lastY = e.clientY;
+    if ($("list").scrollTop !== dg.scrollTop) $("list").scrollTop = dg.scrollTop;
+    if (!dg.raf) dg.raf = requestAnimationFrame(dragFrame);
+  } else if (press && press.kind === "mouse" && press.id === e.pointerId) {
+    press.lastY = e.clientY;
+    if (Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 5) {
+      if (e.cancelable) e.preventDefault();
+      startDrag(press);
+    }
+  }
 }, { passive: false });
+function mouseRelease(e) {
+  if (e.pointerType === "touch") return;
+  if (dg && dg.kind === "mouse" && dg.id === e.pointerId) endDrag();
+  if (press && press.kind === "mouse" && press.id === e.pointerId) cancelPress();
+}
+document.addEventListener("pointerup", mouseRelease);
+document.addEventListener("pointercancel", mouseRelease);
+
+/* 手机：未长按前允许正常滚屏；长按成功后，后续移动只用于排序。 */
+$("list").addEventListener("touchstart", (e) => {
+  if (dg || e.touches.length !== 1) { cancelPress(); return; }
+  const row = draggableRow(e.target); if (!row) return;
+  const t = e.touches[0];
+  beginPress(row, t.identifier, t.clientX, t.clientY, "touch");
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  const active = dg && dg.kind === "touch" ? dg : press && press.kind === "touch" ? press : null;
+  if (!active) return;
+  const t = Array.from(e.touches).find(x => x.identifier === active.id); if (!t) return;
+  if (dg) {
+    if (e.cancelable) e.preventDefault();
+    dg.lastY = t.clientY;
+    if ($("list").scrollTop !== dg.scrollTop) $("list").scrollTop = dg.scrollTop;
+    if (!dg.raf) dg.raf = requestAnimationFrame(dragFrame);
+  } else {
+    press.lastY = t.clientY;
+    if (Math.hypot(t.clientX - press.startX, t.clientY - press.startY) > 10) cancelPress();
+  }
+}, { passive: false });
+function touchRelease(e) {
+  const active = dg && dg.kind === "touch" ? dg : press && press.kind === "touch" ? press : null;
+  if (!active || !Array.from(e.changedTouches).some(t => t.identifier === active.id)) return;
+  if (dg) endDrag(); else cancelPress();
+}
+document.addEventListener("touchend", touchRelease);
+document.addEventListener("touchcancel", touchRelease);
 
 $("list").addEventListener("dragstart", (e) => e.preventDefault());
-$("list").addEventListener("contextmenu", (e) => { if (e.target.closest(".grip") || dg) e.preventDefault(); });
-document.addEventListener("selectstart", (e) => { if (dg) e.preventDefault(); });
-
-document.addEventListener("pointermove", (e) => {
-  if (!dg) return;
-  e.preventDefault();
-  dg.lastY = e.clientY;
-  if ($("list").scrollTop !== dg.scrollTop) $("list").scrollTop = dg.scrollTop;
-  if (!dg.raf) dg.raf = requestAnimationFrame(dragFrame);
-}, { passive: false });
+$("list").addEventListener("contextmenu", (e) => { if (press || dg) e.preventDefault(); });
+document.addEventListener("selectstart", (e) => { if (press || dg) e.preventDefault(); });
 
 function dragFrame() {
   if (!dg) return;
   dg.raf = 0;
   let dy = dg.lastY - dg.offY - dg.base;
-  /* 硬限制：不许拖出当前列表的范围，防止跑到屏幕外 */
+  /* 硬限制：不许拖出当前列表的范围，防止跑到屏幕外。 */
   const minDy = -dg.idx * dg.h;
   const maxDy = (dg.rows.length - dg.idx) * dg.h;
   if (dy < minDy) dy = minDy;
@@ -530,9 +563,13 @@ function layoutShift() {
 
 function endDrag() {
   if (!dg) return;
-  const d = dg; dg = null;
+  const d = dg;
   if (d.raf) cancelAnimationFrame(d.raf);
+  dragFrame();                              /* 松手前补上最后一帧，快速拖动也不丢位置 */
+  dg = null;
   if (d.holder) d.holder.remove();
+  suppressClick = true; clearTimeout(suppressTimer);
+  suppressTimer = setTimeout(() => { suppressClick = false; }, 250);
   if (!d.moved) { document.body.classList.remove("is-dragging"); render(); return; }
 
   /* 顺序写回数据 */
@@ -540,11 +577,9 @@ function endDrag() {
   ids.splice(d.target, 0, d.el.dataset.id);
   ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.order = i + 1; });
   scheduleSave();
-  suppressClick = true; setTimeout(() => { suppressClick = false; }, 200);
 
-  /* 其他行收回原位 */
+  /* 其他行收回原位，被拖行平滑落位后再统一渲染。 */
   d.rows.forEach(r => { r.style.transition = "transform .18s ease"; r.style.transform = "translateY(0px)"; });
-  /* 被拖的行滑到目标位置（占位已移除，目标位置按无占位计算） */
   const dy = (d.target - d.idx) * d.h;
   d.el.style.transition = "transform .18s ease, box-shadow .18s ease";
   d.el.style.transform = "translateY(" + dy + "px)";
@@ -554,8 +589,6 @@ function endDrag() {
     render();
   }, 190);
 }
-document.addEventListener("pointerup", endDrag);
-document.addEventListener("pointercancel", endDrag);
 
 /* ============ 事件 ============ */
 $("addForm").onsubmit = (e) => {
@@ -572,9 +605,7 @@ $("list").onclick = (e) => {
   const act = e.target.closest("[data-act]");
   const a = act ? act.dataset.act : null;
   if (a === "toggle") return toggle(id);
-  if (a === "star") return star(id);
-  if (a === "move") return move(id);
-  if (a === "del") return remove(id);
+  if (a === "del") return deleteTap(id);
   if (a === "edit") {
     const span = row.querySelector(".txt");
     const inp = document.createElement("input");
@@ -593,7 +624,8 @@ $("list").onclick = (e) => {
 
 $("seg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  ui.view = b.dataset.v; armId = null; clearTimeout(armTimer); render();
+  ui.view = b.dataset.v; armId = null; lastDelId = null;
+  clearTimeout(armTimer); clearTimeout(delTapTimer); cancelPress(); render();
 };
 
 $("btnMore").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("hide"); };
