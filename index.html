@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="31">
+<meta name="app-ver" content="32">
 <title>我的待办</title>
 <style>
 :root {
@@ -110,6 +110,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
+
+/* ---------- 回收站 ---------- */
+.bin-box { width: 380px; max-width: calc(100vw - 32px); max-height: 78vh; }
+.bin-note { font-size: 12px; color: var(--muted); margin-top: -4px; }
+.bin-list { flex: 1; min-height: 64px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.bin-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: #f2f4f9; border-radius: 6px; }
+.bin-row .t { flex: 1; min-width: 0; font-size: 14px; word-break: break-word; }
+.bin-row .d { font-size: 11.5px; color: var(--muted); flex: none; white-space: nowrap; }
+.bin-row button { height: 28px; padding: 0 10px; border-radius: 4px; font-size: 13px; color: var(--brand); flex: none; }
+.bin-row button:hover { background: #e4e8f8; }
+.bin-none { padding: 20px 0; text-align: center; font-size: 13.5px; color: var(--muted); }
+.dlg-btns button.danger { color: #d94a4a; }
+.dlg-btns button.danger:hover { background: #fbe9e9; }
+.dlg-btns button.danger.arm { background: #e5484d; color: #fff; }
 
 /* ---------- 二级页面：点任务打开，居中弹窗 ----------
    上面是任务文字，下面一张卡片三行（加入日期/当前状态/完成日期），大小跟着内容走。 */
@@ -238,6 +252,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="menu hide" id="menu">
     <button id="btnLogout" aria-label="账号"><span class="led" id="ledAuth"></span><span class="m-t" id="authText">退出登录</span></button>
     <button id="btnBackup" aria-label="手动备份"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg><span class="m-t">手动备份</span></button>
+    <button id="btnBin" aria-label="回收站"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.8 7l.8 12.5h8.8L17.2 7M10 11v5.5M14 11v5.5"/></svg><span class="m-t">回收站</span></button>
   </div>
 
   <div class="dlg hide" id="dlg">
@@ -261,6 +276,19 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
         <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
+      </div>
+    </div>
+  </div>
+  <!-- 回收站：删掉的待办在云端只是打了"已删"标记，行还留着 —— 这里能看、能恢复、能彻底清掉 -->
+  <div class="dlg hide" id="bin">
+    <div class="dlg-box bin-box">
+      <div class="dlg-title" id="binTitle">回收站</div>
+      <div class="bin-note">删掉超过 30 天的会自动彻底删除</div>
+      <div class="bin-list" id="binList"></div>
+      <div class="dlg-msg" id="binMsg"></div>
+      <div class="dlg-btns">
+        <button type="button" id="binClose">关闭</button>
+        <button type="button" id="binEmpty" class="danger">清空回收站</button>
       </div>
     </div>
   </div>
@@ -313,6 +341,7 @@ const CNT_KEY   = "todo.cnt";       /* 云端总条数：跟版本号一起看�
 const MIG_KEY   = "todo.migrated";  /* 从老版本升上来时做过一次"全量补传" */
 
 let dirty = {}, base = {}, tomb = {};
+let gone = {};                                    /* 云端亲口确认"这一行已经没有了"的条目 { id: 1 }（只在这次运行期间有效） */
 let revSeen = null, cntSeen = null;
 let syncing = false, syncAgain = false;
 /* 每次退出登录 +1。同步到一半如果登录状态变了，这次同步就地作废，
@@ -378,12 +407,19 @@ function signOut(silent) {
   clearTimeout(saveTimer); clearTimeout(dtTimer);
   armId = null; clearTimeout(armTimer);
   if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
+  binRows = []; clearTimeout(binArmTimer); binArm = false; binArmTimer = null;   /* 回收站也不留 */
+  if (!$("bin").classList.contains("hide")) {
+    $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
+  }
   S = { v: 3, tasks: [] };
+  gone = {}; suspectGone = {}; reconTryAt = 0; reconAgainAt = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   localSave(); clearMaps();
   try {                                   /* 旧版"自动备份"留下的记号，一并清掉 */
     localStorage.removeItem("todo.ab");
     localStorage.removeItem("todo.abhash");
     localStorage.removeItem("todo.abAt");
+    localStorage.removeItem("todo.purged");
+    localStorage.removeItem(RECON_KEY);         /* 下次登录必定先对一次账 */
   } catch (e) {}
   render();
   refreshAuthDot();
@@ -476,10 +512,12 @@ async function pushDirty() {
   const ids = Object.keys(dirty);
   let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
   let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
+  let goneN = 0;                                  /* 云端亲口确认"已经彻底没有了"、本机也跟着去掉的条数 */
   for (const id of ids) {
     const t = S.tasks.find(x => x.id === id);
     const isTomb = !!tomb[id];
     const mask = dirty[id] || {};
+    if (t && gone[id]) { forgetTask(id); continue; }             /* 云端已经说了没这条：绝不插回去（保险 ⑤） */
     if (!t && !isTomb) { delete dirty[id]; continue; }             /* 本机已经没这条了 */
     const haveBase = base[id] !== undefined;
     if (!t && isTomb && !haveBase) {                              /* 云端从来没有过这条：本机删掉就行 */
@@ -490,8 +528,15 @@ async function pushDirty() {
       /* 删除：把云端那一行标成"已删"。删了就是删了，别的设备改过它也不复活。 */
       const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
                                   body: JSON.stringify({ deleted: true }) });
-      if (rows && rows.length) base[id] = rows[0].rev; else delete base[id];
-      delete dirty[id];
+      if (rows && rows.length) { base[id] = rows[0].rev; delete dirty[id]; }
+      else {
+        /* 云端没接住这次删除：多半是那一行已经被彻底删掉了（别的设备清空了回收站）。
+           单独再读一次确认（保险 ①）：真没有了 → "我删过了"的记号也用不上了，顺手清掉；
+           还在（只是这次没传成）→ 记号留着，下一轮接着传。 */
+        const row = await fetchRow(id);
+        if (!row) { delete dirty[id]; delete base[id]; delete tomb[id]; gone[id] = 1; }
+        else if (row.rev > (base[id] || 0)) base[id] = row.rev;
+      }
       sent++;
     } else if (haveBase) {
       /* 改过的条目：只带改过的字段 */
@@ -506,11 +551,21 @@ async function pushDirty() {
       if (Object.keys(body).length) {
         const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
                                     body: JSON.stringify(body) });
-        if (rows && rows.length) base[id] = rows[0].rev;
-        else { const ins = await insertRow(t); if (ins && ins.length) base[id] = ins[0].rev; }
+        if (rows && rows.length) { base[id] = rows[0].rev; delete dirty[id]; }
+        else {
+          /* 云端没接住（没回显这一行）。以前这里的做法是"重新插一行" —— 结果别的设备清空了回收站以后，
+             这里会把早就删掉的老条目原样插回云端（"鬼影复活"）。现在改成：单独再读一次，以读到的为准。
+             读到还在 → 云端说了算；读到没有 → 才认定它真的被彻底删了，本机这条也去掉。 */
+          const row = await fetchRow(id);
+          if (row) {
+            applyRow(row, true);                  /* 云端这一行说了算（多半刚才那次其实传成了，只是没回显）。（版本没变就留着记号，下一轮重传） */
+          } else {
+            delete dirty[id];
+            if (dropLocalGone(id)) goneN++;
+          }
+        }
         sent++;
-      }
-      delete dirty[id];
+      } else delete dirty[id];
     } else {
       /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
       const rows = await insertRow(t);
@@ -520,7 +575,24 @@ async function pushDirty() {
     }
   }
   saveMaps();
-  return { took: took, sent: sent };
+  return { took: took, sent: sent, gone: goneN };
+}
+/* 云端亲口确认"这一行已经彻底没有了"（多半是别的设备清空了回收站）：
+   本机这条也去掉，并记下来 —— 这次运行期间绝不把它插回云端。
+   返回：它刚才是不是还显示在列表里。 */
+function dropLocalGone(id) {
+  gone[id] = 1;
+  const shown = S.tasks.some(x => x.id === id);
+  forgetTask(id);
+  return shown;
+}
+/* 本机彻底忘掉一条：列表里去掉、各种记号清掉；正开着它的二级页面就关掉、正等着二次确认的删除也取消 */
+function forgetTask(id) {
+  const i = S.tasks.findIndex(x => x.id === id);
+  if (i >= 0) S.tasks.splice(i, 1);
+  delete dirty[id]; delete tomb[id]; delete base[id]; delete suspectGone[id];
+  if (detailId === id) closeDetail(false);
+  if (armId === id) { armId = null; clearTimeout(armTimer); }
 }
 
 /* ---------- 拿：云端变了的条目，一条一条拿回来 ---------- */
@@ -541,8 +613,10 @@ async function pullChanges() {
   return n;
 }
 
-/* ---------- 一次完整的同步：先传本机改的，再拿云端变的 ---------- */
-async function syncNow() {
+/* ---------- 一次完整的同步：先传本机改的，再拿云端变的；到点了再跟云端对一次账 ----------
+   recon：false = 到点才对账（登录后、每 6 小时）；"stale" = 云端条数变少了，隔 60 秒以上就对一次；
+          true = 立刻对（上一轮对账发现有"疑似被彻底删掉"的，15 秒后再确认一次） */
+async function syncNow(recon) {
   if (!signedIn) return;
   if (syncing) { syncAgain = true; return; }
   syncing = true;
@@ -551,16 +625,25 @@ async function syncNow() {
     firstRun();
     const res = await pushDirty();
     if (gen !== authGen) return;                  /* 中途退出登录了：别再往本机写 */
-    const took = res.took, sent = res.sent;
+    const took = res.took, sent = res.sent, goneN = res.gone || 0;
     const got = await pullChanges();
     if (gen !== authGen) return;
-    if (got || sent || took) {
+    let rc = null;
+    const uiBusy = document.body.classList.contains("is-dragging") || detailId !== null;
+    /* 到点对账（或被点名立刻对账，且上次失败后已经歇够了 15 秒） */
+    if (!uiBusy && (recon === true ? Date.now() >= reconTryAt : reconcileDue(recon === "stale"))) {
+      rc = await reconcile();
+      if (gen !== authGen) return;
+    }
+    if (got || sent || took || goneN || (rc && (rc.removed || rc.updated))) {
       localSave();
       if (!document.body.classList.contains("is-dragging")) render();
       if (got || sent) blinkDot();                      /* 只要跟云端有来有往（传上去 / 拿回来）就闪一下 */
     }
     setSync("on", "已同步到云端");
-    if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
+    if (goneN) toast("有 " + goneN + " 条在云端已经被彻底删除（回收站被清空了），本机也去掉了", null, 6000);
+    else if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
+    if (rc && rc.removed) toast("已和云端对账：去掉了 " + rc.removed + " 条云端早已删除的", null, 5000);
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
     syncFailed("未同步 · 数据在本机", true);
@@ -568,6 +651,127 @@ async function syncNow() {
   finally {
     syncing = false;
     if (syncAgain) { syncAgain = false; setTimeout(syncNow, 60); }
+  }
+}
+/* ============ 对账：隔一段时间，把"云端到底有哪几条"跟本机逐条对一遍 ============
+   为什么要它：软删除（点叉删）在云端留着"已删"记号，所有设备都看得见；
+   但"清空回收站 / 30 天自动清"是把那一行彻底删掉 —— 别的设备永远收不到通知，
+   于是别的设备上还留着那条"鬼影"，一碰就出事。对账就是专门补这个窟窿的。
+   只读云端、只动本机，绝不往云端写任何东西。 */
+const RECON_KEY = "todo.recon";                   /* 上次对账是什么时候 */
+const RECON_MS = 6 * 3600 * 1000;                 /* 平时：每 6 小时对一次（登录后必定先对一次） */
+const RECON_SOON = 60 * 1000;                     /* 云端条数变少了：最快 60 秒对一次 */
+const RECON_PAGE = 1000;                          /* 名单一页拉 1000 行 */
+const RECON_GAP = 15 * 1000;                      /* "疑似被彻底删掉"要隔 15 秒、再读一次名单确认，才真的从本机去掉 */
+let reconTryAt = 0;                               /* 上次对账没做成：15 秒内不再试 */
+let reconAgainAt = 0;                             /* 有条目等着二次确认：到这个时间点再对一次 */
+let suspectGone = {};                             /* 第一次对账发现"云端名单里没有"的条目 { id: 发现的时间 } */
+function reconcileDue(soon) {
+  if (Date.now() < reconTryAt) return false;
+  let last = 0;
+  try { last = Number(localStorage.getItem(RECON_KEY)) || 0; } catch (e) {}
+  return Date.now() - last >= (soon ? RECON_SOON : RECON_MS);
+}
+/* 跟 api() 一样发请求，但把"云端一共数出多少行"（响应头里的 Content-Range）一起带回来 */
+async function apiRange(path) {
+  const s = await keepFresh(); if (!s) throw new Error("未登录");
+  const gen = authGen;                            /* 这次请求属于哪次登录 */
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 20000);   /* 20 秒读不回来就放弃 */
+  let r;
+  try {
+    r = await fetch(SUPABASE_URL + "/rest/v1/" + path, {
+      headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token, Prefer: "count=exact" },
+      cache: "no-store", signal: ac.signal });
+  } finally { clearTimeout(tm); }
+  if (gen !== authGen) throw new Error("已退出登录");   /* 中途退出登录了：结果作废 */
+  if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
+  if (!r.ok) throw new Error("请求失败 " + r.status);
+  const txt = await r.text();
+  if (gen !== authGen) throw new Error("已退出登录");
+  let rows = [];
+  try { rows = txt ? JSON.parse(txt) : []; } catch (e) {}
+  const m = (r.headers.get("Content-Range") || "").match(/\/(\d+)\s*$/);   /* 形如 0-18/19；一行都没有时是"斜杠0" */
+  return { rows: Array.isArray(rows) ? rows : [], total: m ? Number(m[1]) : null };
+}
+/* 把云端这个账号的"名单"（每条的编号 + 版本号 + 是否已删）一页一页全部拉下来。
+   complete = 确认拉全了（拿到的行数 ≥ 云端自己报的总行数）。
+   保险 ③：服务器万一悄悄只给了一部分，complete 就是 false —— 那这一轮只补不删。 */
+async function fetchIdPages() {
+  const rows = []; let total = null, lastId = "";
+  for (let page = 0; page < 20; page++) {
+    let q = TABLE + "?select=id,rev,deleted&user_id=eq." + session.user.id +
+           "&order=id.asc&limit=" + RECON_PAGE;
+    if (lastId) q += "&id=gt." + encodeURIComponent(lastId);      /* 接着上一页最后一个往下拉 */
+    const r = await apiRange(q);
+    if (total === null) total = r.total;
+    for (const x of r.rows) rows.push(x);
+    if (!r.rows.length || (total !== null && rows.length >= total)) break;
+    lastId = r.rows[r.rows.length - 1].id;
+  }
+  return { rows: rows, total: total, complete: total !== null && rows.length >= total };
+}
+/* 对账本身（只在本机上改，不往云端写）：
+     · 云端有、本机没有（或两边版本号不一样）→ 把云端这一条拿回来，以云端为准；
+     · 本机有、云端名单里没有 → 先记"疑似"，隔 15 秒再读一次名单、确认确实没有，才从本机去掉；
+     · 名单里已经没有的"我删过了"的记号 → 清掉，本机抽屉不会越攒越多。
+   保险 ②：本机还有没传上去的改动的条目一律跳过 —— 它在不在云端，要等传完才知道。 */
+async function reconcile() {
+  const gen = authGen;
+  try {
+    const list = await fetchIdPages();
+    if (gen !== authGen) return null;
+    try { localStorage.setItem(RECON_KEY, String(Date.now())); } catch (e) {}
+    const cloud = {};
+    for (const r of list.rows) cloud[r.id] = r;
+    const localIds = new Set(S.tasks.map(x => x.id));
+    let removed = 0, updated = 0, cleaned = 0;
+    const want = [];                               /* 要把整条拿回来的 */
+    for (const id in suspectGone) if (!localIds.has(id)) delete suspectGone[id];
+    for (const t of S.tasks.slice()) {
+      const c = cloud[t.id];
+      if (!c) {
+        if (dirty[t.id]) continue;
+        if (base[t.id] === undefined) {             /* 云端从来没确认过这条 = 它不是"被删了"，是"还没传上去" → 传上去，绝不当成鬼影删掉 */
+          scheduleSave(t.id); continue;
+        }
+        if (!list.complete) continue;              /* 名单没拉全：只补不删 */
+        const first = suspectGone[t.id];
+        if (first && Date.now() - first >= RECON_GAP) { forgetTask(t.id); removed++; }
+        else if (!first) suspectGone[t.id] = Date.now();      /* 第一次发现：先记下，不删 */
+        continue;
+      }
+      delete suspectGone[t.id];                    /* 云端有它：解除怀疑 */
+      if (dirty[t.id]) continue;
+      if (base[t.id] === c.rev && !tomb[t.id]) continue;      /* 版本号对得上：两边一致，不用动 */
+      want.push(t.id);
+    }
+    for (const id in cloud) {
+      if (localIds.has(id) || dirty[id]) continue;
+      if (tomb[id] && base[id] === cloud[id].rev && cloud[id].deleted) continue;   /* 本机删的、云端也标了已删：一致 */
+      want.push(id);                               /* 云端活着、本机列表里却没有的：补回来 */
+    }
+    if (list.complete) {                           /* 名单里已经没有的记号 = 那一行被彻底删了：记号清掉 */
+      for (const id in tomb) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete tomb[id]; delete base[id]; cleaned++; }
+      for (const id in base) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete base[id]; cleaned++; }
+    }
+    const sel = "select=id,text,done,long,created_at,done_at,ord,deleted,rev&user_id=eq." + session.user.id + "&";
+    const safe = [];
+    for (const id of want) {
+      if (SAFE_ID.test(id)) safe.push(id);
+      else { const row = await fetchRow(id); if (gen !== authGen) return null; if (row && applyRow(row, true)) updated++; }
+    }
+    for (let i = 0; i < safe.length; i += 100) {   /* 100 条一批把整行拿回来 */
+      const rows = await api(TABLE + "?" + sel + "id=in.(" + safe.slice(i, i + 100).join(",") + ")&limit=1000");
+      if (gen !== authGen) return null;
+      for (const r of rows || []) if (applyRow(r, true)) updated++;
+    }
+    if (removed || updated || cleaned) saveMaps();
+    reconAgainAt = Object.keys(suspectGone).length ? Date.now() + RECON_GAP : 0;
+    return { removed: removed, updated: updated };
+  } catch (e) {
+    if (gen !== authGen) throw e;
+    reconTryAt = Date.now() + 15000;              /* 这次对账没做成（多半是网不好）：15 秒后再试，本机什么都没动 */
+    throw e;                                       /* 让外层按"同步失败"处理 */
   }
 }
 /* 老版本升上来：云端可能还没有本机这些条目。
@@ -671,9 +875,19 @@ async function syncTick() {
     const h = await cloudHead();
     const changed = revSeen === null || h.maxRev !== revSeen ||
                     (h.cnt !== null && cntSeen !== null && h.cnt !== cntSeen);
+    /* 云端最大的版本号"倒退了" = 那一行被彻底删掉了（清空回收站）。把"我看到第几版"也跟着调低，
+       不然每 2 秒都误以为云端又变了、白白同步一遍。往低调是安全的：新改动来的版本号一定更大。 */
+    if (revSeen !== null && h.maxRev < revSeen) revSeen = h.maxRev;
+    /* 云端总行数比本机知道的还少 = 有行被彻底删掉了（别的设备清空了回收站 / 30 天自动清）。
+       软删除不会让总数变少（行还在），所以"变少"只会是彻底删除。 */
+    const stale = h.cnt !== null && h.cnt < Object.keys(base).length;
     if (h.cnt !== null) cntSeen = h.cnt;
     saveMaps();
-    if (changed) syncNow();
+    /* 正在拖动排序、或二级页面开着：列表现在不能动，对账先不跑（保险 ④） */
+    const uiBusy = document.body.classList.contains("is-dragging") || detailId !== null;
+    if (changed) syncNow(stale ? "stale" : false);
+    else if (!uiBusy && reconAgainAt && Date.now() >= reconAgainAt) syncNow(true);   /* 有等着二次确认的：到点再对一次 */
+    else if (!uiBusy && ((stale && reconcileDue(true)) || reconcileDue(false))) syncNow(stale ? "stale" : false);
     else if (syncErr) setSync("on", "已同步到云端");               /* 网络回来了，红点灭掉 */
   } catch (e) {
     if (!signedIn) return;                        /* 退出登录引起的作废，不算网络异常 */
@@ -804,6 +1018,9 @@ function remove(id) {
   scheduleSave(id, ["deleted"]); render();
   toast("已删除", () => {
     if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
+    if (gone[id]) {                              /* 这 2 秒里云端说了：这一行已经被彻底删掉了 —— 不插回去 */
+      toast("这条在云端已经被彻底删除（回收站被清空了），撤不回来", null, 4000); return;
+    }
     if (!one || S.tasks.some(x => x.id === id)) return;   /* 这 2 秒里它已经被放回来了：别重复加 */
     S.tasks.splice(Math.min(at, S.tasks.length), 0, one);  /* 只把这一条放回原位，别的一条都不动 */
     delete tomb[id]; scheduleSave(id, ["deleted"]); render();
@@ -1189,6 +1406,179 @@ $("btnBackup").onclick = () => {
   toast("已备份到下载文件夹", null, 3000, "good");
 };
 
+/* ============ 回收站 ============
+   删除只是给云端那一行打"已删"标记，行还留着 —— 所以删错了能捞回来。
+   这里列出所有删掉的待办：能恢复，也能彻底删掉（真删，永久找不回）。
+   删掉超过 30 天的，自动彻底删除。 */
+const BIN_DAYS  = 30;
+const PURGE_KEY = "todo.purged";          /* 上次自动清理是什么时候 */
+let binRows = [], binBusy = false, binArm = false, binArmTimer = null;
+
+function binTime(iso) {                  /* 云端记的"最后修改时间" = 这条被删的时刻 */
+  const t = Date.parse(iso);
+  if (!isFinite(t)) return "";
+  const d = new Date(t), p = n => ("0" + n).slice(-2);
+  return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+async function loadBin() {
+  const rows = await api(TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id +
+                        "&deleted=eq.true&order=updated_at.desc&limit=500");
+  binRows = rows || [];
+}
+function renderBin() {
+  const box = $("binList"); box.innerHTML = "";
+  $("binTitle").textContent = "回收站（" + binRows.length + (binRows.length >= 500 ? "+" : "") + " 条）";
+  const eb = $("binEmpty");
+  eb.disabled = !binRows.length;
+  if (!binArm) { eb.textContent = "清空回收站"; eb.classList.remove("arm"); }
+  if (!binRows.length) {
+    const d = document.createElement("div");
+    d.className = "bin-none"; d.textContent = "回收站是空的";
+    box.appendChild(d); return;
+  }
+  for (const r of binRows) {
+    const row = document.createElement("div"); row.className = "bin-row";
+    const t = document.createElement("div"); t.className = "t"; t.textContent = r.text || "（空）";
+    const d = document.createElement("div"); d.className = "d"; d.textContent = binTime(r.updated_at);
+    const b = document.createElement("button"); b.type = "button"; b.textContent = "恢复";
+    b.onclick = () => restoreRow(r.id);
+    row.appendChild(t); row.appendChild(d); row.appendChild(b);
+    box.appendChild(row);
+  }
+}
+function binDisarm() {
+  clearTimeout(binArmTimer); binArm = false; binArmTimer = null;
+  const b = $("binEmpty"); b.textContent = "清空回收站"; b.classList.remove("arm");
+}
+async function openBin() {
+  $("menu").classList.add("hide");
+  if (needLogin()) return;
+  binDisarm();
+  $("bin").classList.remove("hide");
+  $("binMsg").textContent = "正在读取…";
+  $("binList").innerHTML = ""; $("binTitle").textContent = "回收站";
+  try {
+    await purgeOld(true);                     /* 顺手把超过 30 天的清掉 */
+    await loadBin();
+    $("binMsg").textContent = "";
+  } catch (e) {
+    $("binMsg").textContent = e.message || "读取失败";
+  }
+  renderBin();
+}
+function closeBin() {
+  $("bin").classList.add("hide");
+  binDisarm();
+  binRows = [];                               /* 关掉就不留数据 */
+  $("binList").innerHTML = ""; $("binMsg").textContent = "";
+}
+async function restoreRow(id) {
+  if (binBusy || needLogin()) return;
+  binBusy = true;
+  try {
+    const rows = await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id), {
+      method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ deleted: false })
+    });
+    if (rows && rows.length) {
+      delete tomb[id]; delete dirty[id];      /* 本机"这条删了"的记号作废 */
+      applyRow(rows[0], true);                /* 云端这一行说了算：原样放回列表 */
+      saveMaps(); localSave(); render();
+      binRows = binRows.filter(r => r.id !== id);
+      toast("已恢复", null, 2500, "good");
+    } else {
+      await loadBin();                        /* 云端已经没这条了（比如刚被清掉）：重新读一遍 */
+    }
+  } catch (e) { toast(e.message || "恢复失败", null, 4000, "bad"); }
+  finally { binBusy = false; renderBin(); }
+}
+/* 彻底删除：一次请求删一批（不再一条一条删，快得多）。
+   查询条件里始终带着 deleted=eq.true —— 正常的待办碰不到；
+   id 也写死在这一批里，只删你在回收站看到的那些。 */
+const SAFE_ID = /^[0-9A-Za-z_-]+$/;
+async function hardDeleteIds(ids) {
+  const list = (ids || []).filter(Boolean);
+  const batch = list.filter(id => SAFE_ID.test(id));
+  const odd = list.filter(id => !SAFE_ID.test(id));
+  for (let i = 0; i < batch.length; i += 100) {
+    const part = batch.slice(i, i + 100);
+    await api(TABLE + "?user_id=eq." + session.user.id + "&deleted=eq.true&id=in.(" + part.join(",") + ")",
+              { method: "DELETE" });
+    part.forEach(id => forgetTask(id));           /* 云端这行彻底没了：本机的记号也一并清掉，不留"鬼影" */
+  }
+  for (const id of odd) {                       /* id 里带怪字符的：单独删，稳一点 */
+    await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id) + "&deleted=eq.true",
+              { method: "DELETE" });
+    forgetTask(id);
+  }
+}
+async function emptyBin() {
+  if (binBusy || !binRows.length || needLogin()) return;
+  if (!binArm) {                              /* 第一次点：变红确认，3 秒不点就复原 */
+    binArm = true; const b = $("binEmpty"); b.textContent = "确定清空？"; b.classList.add("arm");
+    binArmTimer = setTimeout(binDisarm, 3000);
+    return;
+  }
+  binDisarm();
+  binBusy = true;
+  const btn = $("binEmpty"); btn.disabled = true; btn.textContent = "正在清空…";
+  const n = binRows.length;
+  try {
+    await hardDeleteIds(binRows.map(r => r.id));
+    saveMaps(); localSave();
+    if (!document.body.classList.contains("is-dragging")) render();   /* 万一列表里还留着已经被清掉的条目，也一起刷掉 */
+    binRows = [];
+    toast("已彻底删除 " + n + " 条", null, 3000, "good");
+  } catch (e) { toast(e.message || "删除失败", null, 4000, "bad"); }
+  finally {
+    binBusy = false;
+    try { await loadBin(); } catch (e) {}
+    renderBin();
+  }
+}
+/* 自动清理：删掉超过 30 天的，彻底删除。
+   "现在几点"问的是云端（响应头里的时间），不拿本机的钟 —— 本机日期要是被改错了，
+   宁可这轮不清，也绝不把回收站一下清光。 */
+async function purgeOld(quiet) {
+  if (!signedIn || !session) return 0;
+  try { localStorage.setItem(PURGE_KEY, String(Date.now())); } catch (e) {}
+  try {
+    const s = await keepFresh(); if (!s) return 0;
+    const gen = authGen;                     /* 这次清理属于哪次登录 */
+    const r = await fetch(SUPABASE_URL + "/rest/v1/" + TABLE +
+                          "?select=id,updated_at&user_id=eq." + session.user.id +
+                          "&deleted=eq.true&order=updated_at.asc&limit=500", {     /* 最老的排前面：一次看不下 500 条时，先保证最老的被清到 */
+      headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token }
+    });
+    if (gen !== authGen) return 0;           /* 中途退出登录了：作废 */
+    if (r.status === 401) { signOut(true); return 0; }
+    if (!r.ok) return 0;
+    const now = Date.parse(r.headers.get("Date") || "");
+    const rows = await r.json().catch(() => []);
+    if (gen !== authGen) return 0;
+    if (!isFinite(now) || !rows || !rows.length) return 0;
+    const cutoff = now - BIN_DAYS * 86400000;
+    const old = rows.filter(x => Date.parse(x.updated_at) < cutoff);
+    if (!old.length) return 0;
+    await hardDeleteIds(old.map(x => x.id));
+    saveMaps(); localSave();
+    if (!document.body.classList.contains("is-dragging") && detailId === null) render();
+    if (!quiet) toast("回收站自动清掉了 " + old.length + " 条超过 " + BIN_DAYS + " 天的", null, 4000);
+    return old.length;
+  } catch (e) { return 0; }
+}
+async function maybePurge() {
+  if (!signedIn || !session) return;
+  let last = 0;
+  try { last = Number(localStorage.getItem(PURGE_KEY)) || 0; } catch (e) {}
+  if (Date.now() - last < 6 * 3600 * 1000) return;      /* 6 小时内不重复查 */
+  await purgeOld(true);
+}
+setInterval(maybePurge, 10 * 60 * 1000);
+$("btnBin").onclick = openBin;
+$("binClose").onclick = closeBin;
+$("binEmpty").onclick = emptyBin;
+$("bin").addEventListener("click", (e) => { if (e.target === $("bin")) closeBin(); });
+
 /* 网页改版了自动换新：每 90 秒看一眼线上是不是新版本，免得一直跑着旧代码。
    只在你没打字、没开二级页面、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
 const APP_VER = (document.querySelector('meta[name="app-ver"]') || {}).content || "";
@@ -1237,6 +1627,7 @@ $("dlgForm").onsubmit = async (e) => {
     closeLogin();
     await syncNow();
     toast("登录成功");
+    maybePurge();
   } catch (err) {
     $("dlgMsg").textContent = err.message || "登录失败";
   } finally { $("dlgOk").disabled = false; }
@@ -1245,6 +1636,7 @@ $("dlgForm").onsubmit = async (e) => {
 document.addEventListener("keydown", (e) => {
   const typing = ["input", "textarea"].includes((e.target.tagName || "").toLowerCase());
   if (e.key === "Escape") {
+    if (!$("bin").classList.contains("hide")) { closeBin(); return; }   /* 回收站开着：Esc 关掉 */
     if (detailId !== null) { closeDetail(false); return; }   /* 二级页面开着：Esc 关掉，不保存 */
     if (typing) e.target.blur();
     return;
@@ -1265,6 +1657,7 @@ async function initAuth() {
   try {
     await keepFresh();
     await syncNow();
+    maybePurge();                                   /* 顺手清一下回收站里超过 30 天的 */
   } catch (e) {
     /* 断网打不开：先当"已登录"用着（照样能加任务），等网络回来再续期；
        只有服务器明确说登录失效，才真的踢下线。 */
