@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="28">
+<meta name="app-ver" content="29">
 <title>我的待办</title>
 <style>
 :root {
@@ -283,7 +283,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <!-- 回收站：删掉的待办在云端只是打了"已删"标记，行还留着 —— 这里能看、能恢复、能彻底清掉 -->
   <div class="dlg hide" id="bin">
     <div class="dlg-box bin-box">
-      <div class="dlg-title">回收站</div>
+      <div class="dlg-title" id="binTitle">回收站</div>
       <div class="bin-note">删掉超过 30 天的会自动彻底删除</div>
       <div class="bin-list" id="binList"></div>
       <div class="dlg-msg" id="binMsg"></div>
@@ -1241,7 +1241,10 @@ async function loadBin() {
 }
 function renderBin() {
   const box = $("binList"); box.innerHTML = "";
-  $("binEmpty").disabled = !binRows.length;
+  $("binTitle").textContent = "回收站（" + binRows.length + (binRows.length >= 500 ? "+" : "") + " 条）";
+  const eb = $("binEmpty");
+  eb.disabled = !binRows.length;
+  if (!binArm) { eb.textContent = "清空回收站"; eb.classList.remove("arm"); }
   if (!binRows.length) {
     const d = document.createElement("div");
     d.className = "bin-none"; d.textContent = "回收站是空的";
@@ -1267,7 +1270,7 @@ async function openBin() {
   binDisarm();
   $("bin").classList.remove("hide");
   $("binMsg").textContent = "正在读取…";
-  renderBin();
+  $("binList").innerHTML = ""; $("binTitle").textContent = "回收站";
   try {
     await purgeOld(true);                     /* 顺手把超过 30 天的清掉 */
     await loadBin();
@@ -1302,12 +1305,25 @@ async function restoreRow(id) {
   } catch (e) { toast(e.message || "恢复失败", null, 4000, "bad"); }
   finally { binBusy = false; renderBin(); }
 }
-/* 彻底删除：只删"已经标了已删"的行 —— 查询条件里就带着 deleted=eq.true，
-   正常的待办碰不到。删完把本机关于这条的记号全清掉，免得它又传回云端。 */
-async function hardDelete(id) {
-  await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id) + "&deleted=eq.true",
-            { method: "DELETE" });
-  delete tomb[id]; delete dirty[id]; delete base[id];
+/* 彻底删除：一次请求删一批（不再一条一条删，快得多）。
+   查询条件里始终带着 deleted=eq.true —— 正常的待办碰不到；
+   id 也写死在这一批里，只删你在回收站看到的那些。 */
+const SAFE_ID = /^[0-9A-Za-z_-]+$/;
+async function hardDeleteIds(ids) {
+  const list = (ids || []).filter(Boolean);
+  const batch = list.filter(id => SAFE_ID.test(id));
+  const odd = list.filter(id => !SAFE_ID.test(id));
+  for (let i = 0; i < batch.length; i += 100) {
+    const part = batch.slice(i, i + 100);
+    await api(TABLE + "?user_id=eq." + session.user.id + "&deleted=eq.true&id=in.(" + part.join(",") + ")",
+              { method: "DELETE" });
+    part.forEach(id => { delete tomb[id]; delete dirty[id]; delete base[id]; });
+  }
+  for (const id of odd) {                       /* id 里带怪字符的：单独删，稳一点 */
+    await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id) + "&deleted=eq.true",
+              { method: "DELETE" });
+    delete tomb[id]; delete dirty[id]; delete base[id];
+  }
 }
 async function emptyBin() {
   if (binBusy || !binRows.length || needLogin()) return;
@@ -1318,9 +1334,10 @@ async function emptyBin() {
   }
   binDisarm();
   binBusy = true;
-  let n = 0;
+  const btn = $("binEmpty"); btn.disabled = true; btn.textContent = "正在清空…";
+  const n = binRows.length;
   try {
-    for (const r of binRows.slice()) { await hardDelete(r.id); n++; }
+    await hardDeleteIds(binRows.map(r => r.id));
     saveMaps();
     binRows = [];
     toast("已彻底删除 " + n + " 条", null, 3000, "good");
@@ -1355,7 +1372,7 @@ async function purgeOld(quiet) {
     const cutoff = now - BIN_DAYS * 86400000;
     const old = rows.filter(x => Date.parse(x.updated_at) < cutoff);
     if (!old.length) return 0;
-    for (const x of old) await hardDelete(x.id);
+    await hardDeleteIds(old.map(x => x.id));
     saveMaps();
     if (!quiet) toast("回收站自动清掉了 " + old.length + " 条超过 " + BIN_DAYS + " 天的", null, 4000);
     return old.length;
