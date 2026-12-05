@@ -416,8 +416,9 @@ function setSync(state, text) {
   refreshDot();
 }
 function refreshDot() {
-  /* 齿轮旁的小圆点：有问题（没登录 / 同步失败）常亮红点，一切正常常亮绿点 */
-  $("btnMore").classList.toggle("warn", !signedIn || syncErr);
+  /* 齿轮旁的小圆点：有问题（没登录 / 断网 / 同步失败）常亮红点，一切正常常亮绿点 */
+  const bad = !navigator.onLine || syncErr || (!signedIn && !session);
+  $("btnMore").classList.toggle("warn", bad);
 }
 function syncFailed(msg, quiet) {
   setSync("err", msg);
@@ -460,6 +461,7 @@ async function pollCloud() {
   const ae = document.activeElement;
   if (ae && ae.className === "edit") return;                        /* 正在改任务文字 */
   if (dirty || hasUnsent()) { retryUp(); return; }                  /* 本机有没传上去的改动，再试一次 */
+  refreshDot();                                                   /* 每轮都把圆点摆对，网络状态变了马上反映 */
   polling = true;
   try {
     const at = await cloudStamp();
@@ -475,10 +477,17 @@ async function pollCloud() {
     S = row.data; localSave(); render();
     rememberCloud(row.data);
     setSync("on", "已同步到云端");
-  } catch (e) { /* 网络抽风，下一轮再试 */ }
+  } catch (e) { syncFailed("网络异常 · 数据在本机", true); }   /* 网络异常也亮红点，但不弹窗打扰 */
   finally { polling = false; }
 }
 setInterval(pollCloud, POLL_MS);
+/* 网络一断就亮红点，不等你动手；网络一回来立刻查一次，快点变绿 */
+window.addEventListener("offline", () => { syncFailed("网络已断开 · 数据在本机", true); });
+window.addEventListener("online", () => {
+  refreshDot();
+  if (!signedIn) { syncErr = false; setSync("", "点这里登录，登录后自动同步"); return; }
+  pollCloud();
+});
 
 /* ============ 提示 ============ */
 function toast(msg, undo, ms, kind) {
@@ -897,6 +906,7 @@ async function initAuth() {
   const local = localLoad(); if (local) S = local;
   render();
   session = loadSession();
+  refreshDot();                                   /* 开页先把圆点摆对：断网就是红的 */
   if (!session) { setSync("", "点这里登录，登录后自动同步"); return; }
   try {
     await keepFresh();
