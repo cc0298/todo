@@ -239,6 +239,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
     <button id="btnLogout" aria-label="退出登录"><span class="led" id="ledAuth"></span><span class="m-t">退出登录</span></button>
     <div class="m-div"></div>
     <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span class="m-t">导出备份</span></button>
+    <button id="btnAuto" aria-label="自动备份"><span class="led" id="ledAuto"></span><span class="m-t">自动备份</span></button>
   </div>
 
   <div class="dlg hide" id="dlg">
@@ -962,16 +963,60 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest("#menu")) $("menu").classList.add("hide");
 });
 
-$("btnExport").onclick = () => {
-  const d = new Date();
-  const name = "todo-" + d.getFullYear() + ("0" + (d.getMonth()+1)).slice(-2) + ("0" + d.getDate()).slice(-2) + ".json";
+/* ============ 备份：导出成文件，存到浏览器的"下载"文件夹 ============ */
+function backupName(withTime) {
+  const d = new Date(), p = n => ("0" + n).slice(-2);
+  return "todo-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
+         (withTime ? "-" + p(d.getHours()) + p(d.getMinutes()) : "") + ".json";
+}
+function dataHash() {                        /* 数据指纹：用来判断"跟上次备份比有没有变" */
+  const s = JSON.stringify(S); let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return h + ":" + s.length;
+}
+function downloadBackup(withTime) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: "application/json" }));
-  a.download = name; a.click();
+  a.download = backupName(withTime); a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  try {
+    localStorage.setItem(AB_HASH, dataHash());
+    localStorage.setItem(AB_AT, String(Date.now()));
+  } catch (e) {}
+}
+$("btnExport").onclick = () => {
+  downloadBackup(false);
   toast("已导出");
   $("menu").classList.add("hide");
 };
+
+/* ============ 自动备份：开着网页时，数据一变就自己存一份到"下载"文件夹 ============
+   浏览器规定下载必须有"人点一下"；所以第一次自动下载时，浏览器会弹框问
+   "允许下载多个文件吗"，点一次"允许"，以后就全自动了。手机浏览器一般不允许自动下载。 */
+const AB_KEY = "todo.ab", AB_HASH = "todo.abhash", AB_AT = "todo.abAt";
+const AB_GAP = 15 * 60 * 1000;               /* 两次自动备份至少隔 15 分钟，免得文件太多 */
+let autoBackup = false;
+function setAutoBackup(on, first) {
+  autoBackup = !!on;
+  try { localStorage.setItem(AB_KEY, on ? "1" : "0"); } catch (e) {}
+  $("ledAuto").className = "led " + (on ? "on" : "");
+  $("btnAuto").title = on ? "已开启：数据一变就自动存一份到下载文件夹（点一下关闭）"
+                          : "点一下开启：数据一变就自动存一份到下载文件夹";
+  if (on && first) { downloadBackup(true); toast("已自动备份到下载文件夹", null, 3000, "good"); }
+}
+function autoBackupTick() {
+  if (!autoBackup || !S.tasks.length) return;
+  if (document.visibilityState !== "visible") return;
+  let last = 0, hash = "";
+  try { last = Number(localStorage.getItem(AB_AT) || 0); hash = localStorage.getItem(AB_HASH) || ""; } catch (e) {}
+  if (Date.now() - last < AB_GAP) return;     /* 刚备过 */
+  if (hash === dataHash()) return;            /* 数据没变，不用备 */
+  downloadBackup(true);
+  toast("已自动备份到下载文件夹", null, 3000, "good");
+}
+setInterval(autoBackupTick, 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") autoBackupTick(); });
+$("btnAuto").onclick = () => { setAutoBackup(!autoBackup, true); };
 
 $("btnSync").onclick = () => {
   $("menu").classList.add("hide");
@@ -1017,6 +1062,9 @@ document.addEventListener("keydown", (e) => {
 async function initAuth() {
   const local = localLoad(); if (local) S = local;
   render();
+  let ab = "0";
+  try { ab = localStorage.getItem(AB_KEY) || "0"; } catch (e) {}
+  setAutoBackup(ab === "1", false);                   /* 恢复"自动备份"开关 */
   session = loadSession();
   refreshDot();                                   /* 开页先把圆点摆对：断网就是红的 */
   refreshAuthDot();
