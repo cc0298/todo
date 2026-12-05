@@ -249,6 +249,7 @@ const LS = "todo.v3";
 let S = { v: 3, tasks: [] };
 let ui = { view: "open" };
 let signedIn = false, session = null, saveTimer = null, saving = false, dirty = false;
+let cloudAt = null, polling = false;   /* 云端最后修改时间、是否正在轮询 */
 
 function normalize(d) {
   return {
@@ -294,7 +295,7 @@ async function signIn(email, password) {
   return setSession(await authPost("token?grant_type=password", { email, password }));
 }
 function signOut(silent) {
-  session = null; signedIn = false; saveSession(null);
+  session = null; signedIn = false; cloudAt = null; saveSession(null);
   $("btnLogout").classList.add("hide");
   setSync("", "点这里登录，登录后自动同步");
   if (!silent) toast("已退出登录");
@@ -319,10 +320,10 @@ async function api(path, opts) {
   if (!txt) return null;                        /* 204 或空响应体都算成功 */
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
-async function cloudLoad() {
-  const rows = await api(TABLE + "?select=data&user_id=eq." + session.user.id);
+async function cloudLoad() {                    /* 返回 { data, at }；云端还没数据时返回 null */
+  const rows = await api(TABLE + "?select=data,updated_at&user_id=eq." + session.user.id + "&limit=1");
   if (!rows || !rows.length) return null;
-  return normalize(rows[0].data || {});
+  return { data: normalize(rows[0].data || {}), at: new Date(rows[0].updated_at).getTime() };
 }
 async function cloudSave() {
   if (!signedIn || saving) return;
@@ -330,11 +331,13 @@ async function cloudSave() {
   try {
     for (let i = 0; i < 2; i++) {
       try {
+        const stamp = new Date().toISOString();
         await api(TABLE + "?on_conflict=user_id", {
           method: "POST",
           headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: new Date().toISOString() })
+          body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: stamp })
         });
+        cloudAt = new Date(stamp).getTime();
         dirty = false; setSync("on", "已同步到云端");
         return;
       } catch (e) {
@@ -355,9 +358,9 @@ async function syncFromCloud(tip) {
   if (!signedIn) return;
   setSync("off", "正在读取云端…");
   try {
-    const cloud = await cloudLoad();
-    if (cloud === undefined) return;
-    if (cloud === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
+    const row = await cloudLoad();
+    if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
+    const cloud = row.data; cloudAt = row.at;
     /* 这台设备第一次登录：本机和云端合并，只补不删，谁的待办都不丢 */
     if (!localStorage.getItem(SYNCED_KEY) && S.tasks.length) {
       const have = new Set(cloud.tasks.map(t => t.id));
@@ -378,6 +381,35 @@ async function syncFromCloud(tip) {
   } catch (e) { setSync("err", "读取云端失败 · 请重试"); }
 }
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
+
+/* ============ 实时同步：页面开着时每隔几秒看一眼云端 ============ */
+const POLL_MS = 4000;
+async function cloudStamp() {
+  const rows = await api(TABLE + "?select=updated_at&user_id=eq." + session.user.id + "&limit=1");
+  return rows && rows.length ? new Date(rows[0].updated_at).getTime() : null;
+}
+async function pollCloud() {
+  if (!signedIn || polling) return;
+  if (document.visibilityState !== "visible") return;
+  if (document.body.classList.contains("is-dragging")) return;      /* 正在拖动排序 */
+  const ae = document.activeElement;
+  if (ae && ae.className === "edit") return;                        /* 正在改任务文字 */
+  if (dirty) { if (!saving) cloudSave(); return; }                  /* 本机有没传上去的改动，再试一次 */
+  polling = true;
+  try {
+    const at = await cloudStamp();
+    if (at === null) return;                                        /* 云端还没数据 */
+    if (cloudAt === null) { cloudAt = at; return; }
+    if (at === cloudAt) return;                                     /* 没变化 */
+    const row = await cloudLoad();
+    if (!row) return;
+    cloudAt = row.at;
+    S = row.data; localSave(); render();
+    setSync("on", "已同步到云端");
+  } catch (e) { /* 网络抽风，下一轮再试 */ }
+  finally { polling = false; }
+}
+setInterval(pollCloud, POLL_MS);
 function setSync(state, text) { $("led").className = "led " + state; $("syncText").textContent = text; }
 
 /* ============ 提示 ============ */
