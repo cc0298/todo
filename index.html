@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="14">
+<meta name="app-ver" content="15">
 <title>我的待办</title>
 <style>
 :root {
@@ -111,15 +111,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
 
-/* ---------- 二级页面：双击任务打开 ---------- */
-.detail-box { width: 360px; gap: 12px; }
+/* ---------- 二级页面：点任务打开，占屏幕大半 ---------- */
+.detail-box { width: min(88vw, 1400px); max-width: calc(100vw - 24px);
+              min-height: min(76vh, 900px); gap: 16px; padding: 28px 28px 20px; }
 .dlg-box textarea { padding: 10px 12px; border-radius: 6px; background: #f2f4f9; font: inherit;
                     font-size: 15px; line-height: 1.5; color: var(--text); resize: vertical; min-height: 76px;
                     outline: none; border: 0; }
 .dlg-box textarea:focus { background: #e9edf8; }
+/* 大面板里：文字框吃掉所有多余高度，字也放大 */
+.dlg-box.detail-box textarea { flex: 1 1 auto; min-height: 160px; padding: 16px 18px;
+                               font-size: 17px; line-height: 1.6; resize: none; }
 .dt-rows { display: flex; flex-direction: column; padding: 2px; }
 .dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 30px;
           font-size: 13px; color: #8d97ad; }
+.detail-box .dt-row { height: 40px; font-size: 15px; }
 .dt-row b { font-weight: 500; color: var(--text); }
 .dlg-btns .grow { flex: 1; }
 .dlg-btns button.danger { color: #d94a4a; }
