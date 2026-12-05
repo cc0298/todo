@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="22">
+<meta name="app-ver" content="23">
 <title>我的待办</title>
 <style>
 :root {
@@ -461,6 +461,7 @@ async function insertRow(t) {
 async function pushDirty() {
   const ids = Object.keys(dirty);
   let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
+  let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
   for (const id of ids) {
     const t = S.tasks.find(x => x.id === id);
     const isTomb = !!tomb[id];
@@ -477,6 +478,7 @@ async function pushDirty() {
                                   body: JSON.stringify({ deleted: true }) });
       if (rows && rows.length) base[id] = rows[0].rev; else delete base[id];
       delete dirty[id];
+      sent++;
     } else if (haveBase) {
       /* 改过的条目：只带改过的字段 */
       const body = {};
@@ -492,18 +494,19 @@ async function pushDirty() {
                                     body: JSON.stringify(body) });
         if (rows && rows.length) base[id] = rows[0].rev;
         else { const ins = await insertRow(t); if (ins && ins.length) base[id] = ins[0].rev; }
+        sent++;
       }
       delete dirty[id];
     } else {
       /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
       const rows = await insertRow(t);
-      if (rows && rows.length) base[id] = rows[0].rev;
+      if (rows && rows.length) { base[id] = rows[0].rev; sent++; }
       else { took++; const row = await fetchRow(id); if (row) applyRow(row, true); }
       delete dirty[id];
     }
   }
   saveMaps();
-  return took;
+  return { took: took, sent: sent };
 }
 
 /* ---------- 拿：云端变了的条目，一条一条拿回来 ---------- */
@@ -531,12 +534,13 @@ async function syncNow() {
   syncing = true;
   try {
     firstRun();
-    const took = await pushDirty();
+    const res = await pushDirty();
+    const took = res.took, sent = res.sent;
     const got = await pullChanges();
-    if (got || took) {
+    if (got || sent || took) {
       localSave();
       if (!document.body.classList.contains("is-dragging")) render();
-      if (got) blinkDot();                             /* 别的设备刚改了东西：绿点闪一下，让你看见 */
+      if (got || sent) blinkDot();                      /* 只要跟云端有来有往（传上去 / 拿回来）就闪一下 */
     }
     setSync("on", "已同步到云端");
     if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
