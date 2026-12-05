@@ -81,6 +81,24 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .led.on { background: #34c77b; }
 .led.err { background: #ef5b5b; }
 
+/* ---------- 登录框 ---------- */
+.dlg { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
+       background: rgba(20,30,80,.38); animation: pin .14s ease-out; }
+.dlg-box { width: 320px; max-width: calc(100vw - 32px); padding: 20px 20px 16px; background: #fff;
+           border-radius: 8px; box-shadow: 0 12px 40px rgba(20,30,80,.32);
+           display: flex; flex-direction: column; gap: 10px; }
+.dlg-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
+.dlg-box input { height: 40px; padding: 0 12px; border-radius: 6px; background: #f2f4f9;
+                 font-size: 15px; color: var(--text); }
+.dlg-box input:focus { background: #e9edf8; }
+.dlg-msg { min-height: 18px; font-size: 12.5px; color: #d94a4a; }
+.dlg-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.dlg-btns button { height: 36px; padding: 0 18px; border-radius: 6px; font-size: 14px; color: var(--ink); }
+.dlg-btns button:hover { background: #f2f4f9; }
+.dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
+.dlg-btns button.ok:hover { background: #4f5fb8; }
+.dlg-btns button:disabled { opacity: .6; cursor: default; }
+
 /* ---------- 底部添加：半透明白 + 加号 ---------- */
 .add {
   flex: none; display: flex; align-items: center; gap: 16px; height: 52px;
@@ -193,21 +211,34 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="menu hide" id="menu">
     <div class="m-label">云端同步</div>
     <button class="m-sync" id="btnSync"><span class="led" id="led"></span><span id="syncText">未登录</span></button>
+    <button id="btnLogout" class="hide">退出登录</button>
     <div class="m-div"></div>
     <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>导出备份</button>
+  </div>
+
+  <div class="dlg hide" id="dlg">
+    <form class="dlg-box" id="dlgForm">
+      <div class="dlg-title">登录云端同步</div>
+      <input id="dlgEmail" type="email" placeholder="邮箱" autocomplete="username" required>
+      <input id="dlgPass" type="password" placeholder="密码" autocomplete="current-password" required>
+      <div class="dlg-msg" id="dlgMsg"></div>
+      <div class="dlg-btns">
+        <button type="button" id="dlgCancel">取消</button>
+        <button type="submit" class="ok" id="dlgOk">登录</button>
+      </div>
+    </form>
   </div>
 </div>
 
 <div class="toast-wrap" id="toasts"></div>
 
-<script src="./msal.min.js"></script>
 <script>
 /* =========================================================
-   配置区（第 4 步填入微软后台拿到的 Client ID）
+   配置区（Supabase：项目网址 + 公开钥匙）
    ========================================================= */
-const CLIENT_ID = "";
-const FILE_NAME = "todo-data.json";
-const SCOPES    = ["Files.ReadWrite"];
+const SUPABASE_URL = "https://grhzzgfowsbjwkkayvgh.supabase.co";
+const SUPABASE_KEY = "sb_publishable_-pIjDuxYGankrSBSGWTyvA_e0T7rO16";
+const TABLE        = "todo_data";
 
 const $ = (id) => document.getElementById(id);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -217,7 +248,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",
 const LS = "todo.v3";
 let S = { v: 3, tasks: [] };
 let ui = { view: "open" };
-let signedIn = false, account = null, msalApp = null, saveTimer = null, saving = false, dirty = false;
+let signedIn = false, session = null, saveTimer = null, saving = false, dirty = false;
 
 function normalize(d) {
   return {
@@ -235,30 +266,82 @@ function localLoad() {
 }
 function localSave() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {} }
 
-/* ============ 云端 ============ */
-const GRAPH = "https://graph.microsoft.com/v1.0/me/drive/root:/" + FILE_NAME + ":/content";
-async function getToken() {
-  const req = { scopes: SCOPES, account: msalApp.getAllAccounts()[0] };
-  try { return (await msalApp.acquireTokenSilent(req)).accessToken; }
-  catch (e) { await msalApp.acquireTokenRedirect(req); return null; }
+/* ============ 云端（Supabase） ============ */
+const AUTH_KEY = "todo.auth";
+const SYNCED_KEY = "todo.synced";
+function loadSession() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); } catch (e) { return null; } }
+function saveSession(s) { try { s ? localStorage.setItem(AUTH_KEY, JSON.stringify(s)) : localStorage.removeItem(AUTH_KEY); } catch (e) {} }
+
+async function authPost(path, body) {
+  const r = await fetch(SUPABASE_URL + "/auth/v1/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error_description || j.msg || j.message || ("登录失败 " + r.status));
+  return j;
+}
+function setSession(j) {
+  session = {
+    access_token: j.access_token, refresh_token: j.refresh_token,
+    expires_at: Date.now() + (j.expires_in || 3600) * 1000, user: j.user
+  };
+  saveSession(session); signedIn = true;
+  return session;
+}
+async function signIn(email, password) {
+  return setSession(await authPost("token?grant_type=password", { email, password }));
+}
+function signOut(silent) {
+  session = null; signedIn = false; saveSession(null);
+  $("btnLogout").classList.add("hide");
+  setSync("", "点这里登录，登录后自动同步");
+  if (!silent) toast("已退出登录");
+}
+/* 令牌快过期时自动续期，不用重新登录 */
+async function keepFresh() {
+  if (!session) return null;
+  if (session.expires_at - Date.now() > 60000) { signedIn = true; return session; }
+  return setSession(await authPost("token?grant_type=refresh_token", { refresh_token: session.refresh_token }));
+}
+async function api(path, opts) {
+  const s = await keepFresh(); if (!s) throw new Error("未登录");
+  const o = Object.assign({ method: "GET" }, opts || {});
+  o.headers = Object.assign({
+    apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token,
+    "Content-Type": "application/json"
+  }, (opts && opts.headers) || {});
+  const r = await fetch(SUPABASE_URL + "/rest/v1/" + path, o);
+  if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
+  if (!r.ok) throw new Error("请求失败 " + r.status);
+  const txt = await r.text();
+  if (!txt) return null;                        /* 204 或空响应体都算成功 */
+  try { return JSON.parse(txt); } catch (e) { return null; }
 }
 async function cloudLoad() {
-  const tk = await getToken(); if (!tk) return undefined;
-  const r = await fetch(GRAPH, { headers: { Authorization: "Bearer " + tk } });
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error("读取失败 " + r.status);
-  return normalize(await r.json());
+  const rows = await api(TABLE + "?select=data&user_id=eq." + session.user.id);
+  if (!rows || !rows.length) return null;
+  return normalize(rows[0].data || {});
 }
 async function cloudSave() {
   if (!signedIn || saving) return;
-  saving = true; setSync("off", "正在同步到云盘…");
+  saving = true; setSync("off", "正在同步到云端…");
   try {
-    const tk = await getToken(); if (!tk) return;
-    const r = await fetch(GRAPH, { method: "PUT",
-      headers: { Authorization: "Bearer " + tk, "Content-Type": "application/json" },
-      body: JSON.stringify(S) });
-    if (!r.ok) throw new Error("保存失败 " + r.status);
-    dirty = false; setSync("on", "已同步到云盘");
+    for (let i = 0; i < 2; i++) {
+      try {
+        await api(TABLE + "?on_conflict=user_id", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: new Date().toISOString() })
+        });
+        dirty = false; setSync("on", "已同步到云端");
+        return;
+      } catch (e) {
+        if (i === 1 || !signedIn) throw e;           /* 网络抖动时自动重试一次 */
+        await new Promise(r => setTimeout(r, 1500));
+      }
+    }
   } catch (e) { setSync("err", "同步失败 · 数据还在本机"); }
   finally { saving = false; }
 }
@@ -270,16 +353,31 @@ function scheduleSave() {
 }
 async function syncFromCloud(tip) {
   if (!signedIn) return;
-  setSync("off", "正在读取云盘…");
+  setSync("off", "正在读取云端…");
   try {
     const cloud = await cloudLoad();
     if (cloud === undefined) return;
-    if (cloud === null) { setSync("off", "正在上传到云盘…"); await cloudSave(); return; }
+    if (cloud === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
+    /* 这台设备第一次登录：本机和云端合并，只补不删，谁的待办都不丢 */
+    if (!localStorage.getItem(SYNCED_KEY) && S.tasks.length) {
+      const have = new Set(cloud.tasks.map(t => t.id));
+      const extra = S.tasks.filter(t => !have.has(t.id));
+      if (extra.length) {
+        S = normalize({ tasks: cloud.tasks.concat(extra) });
+        localSave(); render();
+        setSync("off", "正在上传到云端…");
+        await cloudSave(); markSynced();
+        if (tip) toast("已把本机和云端的待办合并");
+        return;
+      }
+    }
     S = cloud; localSave(); dirty = false; render();
-    setSync("on", "已同步到云盘");
+    markSynced();
+    setSync("on", "已同步到云端");
     if (tip) toast("已是最新");
-  } catch (e) { setSync("err", "读取云盘失败 · 请重试"); }
+  } catch (e) { setSync("err", "读取云端失败 · 请重试"); }
 }
+function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
 function setSync(state, text) { $("led").className = "led " + state; $("syncText").textContent = text; }
 
 /* ============ 提示 ============ */
@@ -656,10 +754,35 @@ $("btnExport").onclick = () => {
 
 $("btnSync").onclick = async () => {
   $("menu").classList.add("hide");
-  if (!CLIENT_ID) return toast("还没填入 Client ID");
-  if (!signedIn) return login();
+  if (!signedIn) return openLogin();
   if (dirty) { await cloudSave(); return; }
   syncFromCloud(true);
+};
+$("btnLogout").onclick = () => { $("menu").classList.add("hide"); signOut(false); };
+
+/* ============ 登录框 ============ */
+function openLogin() {
+  $("dlgMsg").textContent = ""; $("dlgPass").value = "";
+  $("dlg").classList.remove("hide");
+  setTimeout(() => $("dlgEmail").focus(), 0);
+}
+function closeLogin() { $("dlg").classList.add("hide"); }
+$("dlgCancel").onclick = closeLogin;
+$("dlg").addEventListener("click", (e) => { if (e.target === $("dlg")) closeLogin(); });
+$("dlgForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const email = $("dlgEmail").value.trim(), pass = $("dlgPass").value;
+  if (!email || !pass) return;
+  $("dlgOk").disabled = true; $("dlgMsg").textContent = "正在登录…";
+  try {
+    await signIn(email, pass);
+    $("btnLogout").classList.remove("hide");
+    closeLogin();
+    await syncFromCloud(false);
+    toast("登录成功");
+  } catch (err) {
+    $("dlgMsg").textContent = err.message || "登录失败";
+  } finally { $("dlgOk").disabled = false; }
 };
 
 document.addEventListener("keydown", (e) => {
@@ -669,28 +792,17 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "n" || e.key === "N") { e.preventDefault(); $("input").focus(); }
 });
 
-/* ============ 登录 ============ */
-async function login() {
-  if (!msalApp) return toast("还没填入 Client ID");
-  try { await msalApp.loginRedirect({ scopes: SCOPES, prompt: "select_account" }); }
-  catch (e) { toast("登录失败"); }
-}
+/* ============ 启动 ============ */
 async function initAuth() {
   const local = localLoad(); if (local) S = local;
   render();
-  if (!CLIENT_ID) { setSync("", "未登录 · 数据只存在这台设备上"); return; }
+  session = loadSession();
+  if (!session) { setSync("", "点这里登录，登录后自动同步"); return; }
   try {
-    msalApp = new msal.PublicClientApplication({
-      auth: { clientId: CLIENT_ID, authority: "https://login.microsoftonline.com/consumers",
-              redirectUri: window.location.origin + window.location.pathname },
-      cache: { cacheLocation: "localStorage" }
-    });
-    await msalApp.initialize();
-    const r = await msalApp.handleRedirectPromise();
-    account = (r && r.account) || msalApp.getAllAccounts()[0] || null;
-  } catch (e) { setSync("err", "登录失败 · 请重试"); return; }
-  if (account) { signedIn = true; await syncFromCloud(false); }
-  else setSync("", "点这里登录微软账号，登录后自动同步");
+    await keepFresh();
+    $("btnLogout").classList.remove("hide");
+    await syncFromCloud(false);
+  } catch (e) { signOut(true); }
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && signedIn && !dirty) syncFromCloud(false);
