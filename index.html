@@ -9,7 +9,6 @@
 :root {
   --text: #2b2f36;
   --muted: #8a93a6;
-  --faint: #8f99ab;
   --brand: #5b6bc4;
   --ink: #4a5468;            /* 图标灰蓝，和原版一致 */
   --row: #eff0f6;            /* 任务行底色 */
@@ -39,8 +38,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 /* 背景横线：跟着列表走，间距 = 行高 + 缝，左右边距 = 列表边距 */
 .rules { position: absolute; left: 0; right: 0; bottom: 0; pointer-events: none; z-index: 0; }
-.list { position: relative; }
-.top, .list, .add, .empty { position: relative; }
+.top, .list, .add { position: relative; }
 
 /* ---------- 顶栏 ---------- */
 .top { display: flex; align-items: center; gap: 14px; padding: 22px var(--gut) 20px; color: #fff; flex: none; }
@@ -107,7 +105,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   display: flex; align-items: center; gap: 18px; padding: 0 18px 0 20px;
   background: var(--row); border-radius: 4px; margin-bottom: var(--rowgap); min-height: var(--rowh);
 }
-.row.done { opacity: 1; }
 .chk {
   width: 20px; height: 20px; border-radius: 50%; flex: none;
   border: 1.5px solid #6e7890; display: grid; place-items: center;
@@ -129,21 +126,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .del.arm { opacity: 1; background: #e5484d; color: #fff; font-size: 12px; font-weight: 600; }
 .del.arm:hover { background: #d1383d; }
 
-.empty { text-align: center; color: rgba(255,255,255,.8); padding: 56px 20px; font-size: 14px;
-         letter-spacing: 1px; flex: none; }
-
 /* 任务空白区域可排序：手机长按，电脑按住直接拖 */
 .row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; cursor: grab; }
 .chk, .del { touch-action: manipulation; cursor: pointer; }
 .row.lift {
   position: fixed; z-index: 80; margin: 0; pointer-events: none;
   background: #fff; box-shadow: 0 8px 24px rgba(20,30,80,.28);
-  animation: none; will-change: transform;
+  will-change: transform;
 }
 .is-dragging { cursor: grabbing; touch-action: none; }
 .is-dragging, .is-dragging * { user-select: none !important; -webkit-user-select: none !important; }
 .is-dragging .list { overflow: hidden; touch-action: none; }
-.is-dragging .row:not(.lift) { animation: none; transition: transform .15s ease; }
+.is-dragging .row:not(.lift) { transition: transform .15s ease; }
 
 .toast-wrap { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 60;
              display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
@@ -152,7 +146,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
          box-shadow: 0 6px 20px rgba(15,22,60,.28); animation: tin .2s ease-out; }
 .toast button { color: #b3beff; font-weight: 600; font-size: 14px; }
 @keyframes tin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes rin { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pin { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
 /* ---------- 响应式 ---------- */
@@ -191,7 +184,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
   <div class="list" id="list"></div>
   <div class="rules" id="rules"></div>
-  <div class="empty hide" id="empty"></div>
 
   <form class="add" id="addForm" autocomplete="off">
     <button class="plus" type="submit" aria-label="添加"></button>
@@ -220,11 +212,10 @@ const SCOPES    = ["Files.ReadWrite"];
 const $ = (id) => document.getElementById(id);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
-const WD = ["日","一","二","三","四","五","六"];
 
 /* ============ 数据 ============ */
 const LS = "todo.v3";
-let S = { v: 3, tasks: [], settings: { theme: "auto" } };
+let S = { v: 3, tasks: [] };
 let ui = { view: "open" };
 let signedIn = false, account = null, msalApp = null, saveTimer = null, saving = false, dirty = false;
 
@@ -235,8 +226,7 @@ function normalize(d) {
       id: t.id || uid(), text: String(t.text || ""), done: !!t.done,
       long: !!t.long, createdAt: t.createdAt || Date.now(), doneAt: t.doneAt || null,
       order: (typeof t.order === "number") ? t.order : 0
-    })).filter(t => t.text) : [],
-    settings: Object.assign({ theme: "auto" }, d.settings || {})
+    })).filter(t => t.text) : []
   };
 }
 function localLoad() {
@@ -310,7 +300,6 @@ function tasksOf(v) {
 }
 function shown() {
   return tasksOf(ui.view).slice().sort((a, b) => {
-    if (a.done !== b.done) return a.done ? 1 : -1;
     if ((a.order || 0) !== (b.order || 0)) return (a.order || 0) - (b.order || 0);
     return b.createdAt - a.createdAt;
   });
@@ -334,10 +323,8 @@ function render() {
         '</button>' : "") +
     '</div>').join("");
 
-  $("empty").classList.add("hide");
   $("input").placeholder = ui.view === "long" ? "添加长期任务" : "添加任务";
   layoutRules();
-  applyTheme();
 }
 
 /* 让背景横线的左右宽度、上下间距都和任务行完全一致，
@@ -353,7 +340,6 @@ function layoutRules() {
     const rh = first.getBoundingClientRect().height;
     const gap = parseFloat(getComputedStyle(first).marginBottom) || 0;
     step = rh + gap;
-    y0 = list.offsetTop + pt + first.offsetTop + rh;   /* 最后一行底 + 缝 = 下一行位置 */
     const n = list.querySelectorAll(".row").length;
     y0 = list.offsetTop + pt + n * step - gap;
   } else {
@@ -370,12 +356,10 @@ function layoutRules() {
     " transparent 2px, transparent " + step + "px)";
 }
 
-function applyTheme() {}
-
 /* ============ 操作 ============ */
 function addTask(text) {
   text = text.trim(); if (!text) return false;
-  S.tasks.unshift({ id: uid(), text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null });
+  S.tasks.unshift({ id: uid(), text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null, order: 0 });
   scheduleSave(); render(); return true;
 }
 function toggle(id) {
@@ -397,7 +381,13 @@ function deleteTap(id) {
   if (armId === id) return remove(id);
   armId = id; render();
   clearTimeout(armTimer);
-  armTimer = setTimeout(() => { armId = null; render(); }, 5000);
+  armTimer = setTimeout(() => {
+    if (document.activeElement && document.activeElement.className === "edit") {
+      armTimer = setTimeout(() => { armId = null; render(); }, 5000);
+      return;
+    }
+    armId = null; render();
+  }, 5000);
 }
 function edit(id, text) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
@@ -446,7 +436,6 @@ function startDrag(p) {
   /* 占位保持列表高度；拖动中锁滚动，避免重叠和跳变。 */
   dg.holder = document.createElement("div");
   dg.holder.style.height = dg.h + "px";
-  dg.holder.style.flex = "none";
   row.parentNode.insertBefore(dg.holder, row.nextSibling);
   dg.scrollTop = $("list").scrollTop;
   row.classList.add("lift");
@@ -491,11 +480,12 @@ document.addEventListener("pointercancel", mouseRelease);
 
 /* 手机：未长按前允许正常滚屏；长按成功后，后续移动只用于排序。 */
 $("list").addEventListener("touchstart", (e) => {
-  if (dg || e.touches.length !== 1) { cancelPress(); return; }
+  if (dg) { e.preventDefault(); return; }
+  if (e.touches.length !== 1) { cancelPress(); return; }
   const row = draggableRow(e.target); if (!row) return;
   const t = e.touches[0];
   beginPress(row, t.identifier, t.clientX, t.clientY, "touch");
-}, { passive: true });
+}, { passive: false });
 document.addEventListener("touchmove", (e) => {
   const active = dg && dg.kind === "touch" ? dg : press && press.kind === "touch" ? press : null;
   if (!active) return;
@@ -633,7 +623,7 @@ $("list").onclick = (e) => {
     const finish = (save) => { if (closed) return; closed = true; save ? edit(id, inp.value) : render(); };
     inp.onkeydown = (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
-      if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+      if (ev.key === "Escape") { ev.preventDefault(); inp.onblur = null; finish(false); }
     };
     inp.onblur = () => finish(true);
     row.replaceChild(inp, span);
@@ -705,7 +695,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && signedIn && !dirty) syncFromCloud(false);
 });
 
-render();
 initAuth();
 window.addEventListener("resize", layoutRules);
 </script>
