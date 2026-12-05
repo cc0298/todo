@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="15">
+<meta name="app-ver" content="16">
 <title>我的待办</title>
 <style>
 :root {
@@ -111,24 +111,27 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
 
-/* ---------- 二级页面：点任务打开，占屏幕大半 ---------- */
-.detail-box { width: min(88vw, 1400px); max-width: calc(100vw - 24px);
-              min-height: min(76vh, 900px); gap: 16px; padding: 28px 28px 20px; }
-.dlg-box textarea { padding: 10px 12px; border-radius: 6px; background: #f2f4f9; font: inherit;
-                    font-size: 15px; line-height: 1.5; color: var(--text); resize: vertical; min-height: 76px;
-                    outline: none; border: 0; }
-.dlg-box textarea:focus { background: #e9edf8; }
-/* 大面板里：文字框吃掉所有多余高度，字也放大 */
-.dlg-box.detail-box textarea { flex: 1 1 auto; min-height: 160px; padding: 16px 18px;
-                               font-size: 17px; line-height: 1.6; resize: none; }
-.dt-rows { display: flex; flex-direction: column; padding: 2px; }
-.dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 30px;
-          font-size: 13px; color: #8d97ad; }
-.detail-box .dt-row { height: 40px; font-size: 15px; }
+/* ---------- 二级页面：点任务打开，从右边滑出来的抽屉 ----------
+   只换结构：右边整高一块，上面是任务文字，下面一张卡片三行（加入日期/当前状态/完成日期）。 */
+.dt-wrap { position: fixed; inset: 0; z-index: 90; }
+.dt-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(46vw, 760px);
+            background: #fff; box-shadow: -10px 0 34px rgba(20,30,80,.20);
+            display: flex; flex-direction: column; gap: 18px; padding: 16px 30px 26px;
+            animation: slideIn .18s ease-out; }
+@keyframes slideIn { from { transform: translateX(100%); } to { transform: none; } }
+.dt-close { position: absolute; top: 10px; right: 14px; width: 34px; height: 34px; border-radius: 6px;
+            display: grid; place-items: center; color: #8d97ad; }
+.dt-close:hover { background: #f2f4f9; }
+.dt-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+                stroke-linecap: round; }
+#dtText { margin-top: 34px; padding: 0; border: 0; outline: none; resize: none; background: transparent;
+          font: inherit; font-size: 22px; font-weight: 600; line-height: 1.45; color: var(--text);
+          min-height: 32px; max-height: 58vh; overflow-y: auto; }
+.dt-card { border: 1px solid #e9edf4; border-radius: 8px; padding: 2px 18px; }
+.dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 50px;
+          font-size: 15px; color: #8d97ad; border-bottom: 1px solid #eef1f6; }
+.dt-row:last-child { border-bottom: 0; }
 .dt-row b { font-weight: 500; color: var(--text); }
-.dlg-btns .grow { flex: 1; }
-.dlg-btns button.danger { color: #d94a4a; }
-.dlg-btns button.danger:hover { background: #fdecec; }
 
 /* ---------- 底部添加：半透明白 + 加号 ---------- */
 .add {
@@ -213,6 +216,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .del { opacity: 1; }
   .menu { top: 60px; right: 12px; }
   .toast-wrap { bottom: 80px; }
+  .dt-panel { width: 100vw; padding: 12px 18px 20px; }
+  #dtText { font-size: 20px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -258,16 +263,19 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
     </form>
   </div>
 
-  <!-- 二级页面：双击任务才打开 -->
-  <div class="dlg hide" id="detail">
-    <div class="dlg-box detail-box">
-      <textarea id="dtText" rows="3" maxlength="300" placeholder="任务内容"></textarea>
-      <div class="dt-rows">
+  <!-- 二级页面：点任务打开，从右边滑出来的抽屉 -->
+  <div class="dt-wrap hide" id="detail">
+    <aside class="dt-panel">
+      <button type="button" class="dt-close" id="dtClose" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <textarea id="dtText" rows="1" maxlength="300" placeholder="任务内容"></textarea>
+      <div class="dt-card">
         <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
         <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
-    </div>
+    </aside>
   </div>
 </div>
 
@@ -747,8 +755,13 @@ function deleteTap(id) {
     armId = null; render();
   }, ARM_MS);
 }
-/* ============ 二级页面：双击任务才打开（单击什么都不做，防误触） ============ */
+/* ============ 二级页面：点任务打开，从右边滑出抽屉 ============ */
 let detailId = null, dtTimer = null, detailAt = 0;
+function sizeDetailText() {                 /* 文字框跟着字数长高，像标题一样铺开 */
+  const ta = $("dtText");
+  ta.style.height = "auto";
+  ta.style.height = ta.scrollHeight + "px";
+}
 function openDetail(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   detailId = id; detailAt = Date.now();
@@ -757,6 +770,7 @@ function openDetail(id) {
   $("dtState").textContent = t.done ? "已完成" : "未完成";
   $("dtDone").textContent = t.done ? fullDate(t.doneAt) : "—";
   $("detail").classList.remove("hide");
+  sizeDetailText();
   /* 不自动选中文字、不自动跳进输入框：想改哪儿自己点哪儿，免得一打字整段没了 */
 }
 function saveDetailText() {                    /* 把框里的文字存回这条待办 */
@@ -774,7 +788,12 @@ function closeDetail() {
 }
 /* 文字一改就自动存，不用点保存；点面板外面的空白处或按回车关掉。
    刚打开不到 0.45 秒时点空白处不算关（防止手快连点两下，刚打开就被点没了）。 */
-$("dtText").addEventListener("input", () => { clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500); });
+$("dtText").addEventListener("input", () => {
+  sizeDetailText();
+  clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500);
+});
+$("dtClose").addEventListener("click", closeDetail);       /* 右上角的 × */
+window.addEventListener("resize", () => { if (detailId !== null) sizeDetailText(); });
 $("detail").addEventListener("click", (e) => {
   if (e.target === $("detail") && Date.now() - detailAt > 450) closeDetail();
 });
