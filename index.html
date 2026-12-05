@@ -356,7 +356,7 @@ async function cloudSave() {
         await new Promise(r => setTimeout(r, 1500));
       }
     }
-  } catch (e) { syncFailed("同步失败 · 数据还在本机"); }
+  } catch (e) { syncFailed("未同步 · 数据在本机"); }
   finally { saving = false; }
 }
 function scheduleSave() {
@@ -398,19 +398,27 @@ async function syncFromCloud(tip) {
     rememberCloud(cloud); markSynced();
     setSync("on", "已同步到云端");
     if (tip) toast("已是最新");
-  } catch (e) { syncFailed("读取云端失败 · 请重试"); }
+  } catch (e) { syncFailed("未同步 · 数据在本机", !tip); }
 }
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
-let syncWarned = false, syncErr = false;
+let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
 function setSync(state, text) {
   $("led").className = "led " + state; $("syncText").textContent = text;
-  if (state === "err") syncErr = true;               /* 出过错就记着，直到下次同步成功 */
-  if (state === "on") { syncErr = false; syncWarned = false; }
+  if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
+  if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
+    const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
+    syncErr = false; syncWarned = false;
+    if (long) toast("同步成功", null, 4000);
+  }
   $("btnMore").classList.toggle("warn", syncErr);    /* 齿轮上亮个红点，提醒你去看一眼 */
 }
-function syncFailed(msg) {
+function syncFailed(msg, quiet) {
   setSync("err", msg);
-  if (!syncWarned) { syncWarned = true; toast("同步失败，数据还在本机，网络恢复后会自动补传"); }
+  const now = Date.now();
+  if (!quiet && !syncWarned && now - syncToastAt > 60000) {   /* 一次故障只弹一次，一分钟内不重复弹 */
+    syncWarned = true; syncToastAt = now;
+    toast("同步失败", null, 5000);
+  }
 }
 
 /* ============ 实时同步：页面开着时每隔几秒看一眼云端 ============ */
@@ -449,8 +457,11 @@ async function pollCloud() {
   try {
     const at = await cloudStamp();
     if (at === null) return;                                        /* 云端还没数据 */
-    if (cloudAt === null) { cloudAt = at; return; }
-    if (at === cloudAt) return;                                     /* 没变化 */
+    if (cloudAt === null) { cloudAt = at; }                         /* 开页时没读成云端：这次补读 */
+    else if (at === cloudAt) {                                      /* 没变化 */
+      if (syncErr) setSync("on", "已同步到云端");                   /* 网络回来了，红点灭掉 */
+      return;
+    }
     const row = await cloudLoad();
     if (!row) return;
     cloudAt = row.at;
@@ -463,13 +474,13 @@ async function pollCloud() {
 setInterval(pollCloud, POLL_MS);
 
 /* ============ 提示 ============ */
-function toast(msg, undo) {
+function toast(msg, undo, ms) {
   const el = document.createElement("div");
   el.className = "toast";
   el.innerHTML = "<span>" + esc(msg) + "</span>";
   if (undo) { const b = document.createElement("button"); b.textContent = "撤销"; b.onclick = () => { undo(); el.remove(); }; el.appendChild(b); }
   $("toasts").appendChild(el);
-  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, 3500);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, ms || 3500);
 }
 
 /* ============ 视图 ============ */
