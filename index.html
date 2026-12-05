@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="19">
+<meta name="app-ver" content="20">
 <title>我的待办</title>
 <style>
 :root {
@@ -274,7 +274,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
    ========================================================= */
 const SUPABASE_URL = "https://grhzzgfowsbjwkkayvgh.supabase.co";
 const SUPABASE_KEY = "sb_publishable_-pIjDuxYGankrSBSGWTyvA_e0T7rO16";
-const TABLE        = "todo_data";
+const TABLE        = "todo_items";
 
 const $ = (id) => document.getElementById(id);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -284,8 +284,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",
 const LS = "todo.v3";
 let S = { v: 3, tasks: [] };
 let ui = { view: "open" };
-let signedIn = false, session = null, saveTimer = null, saving = false, dirty = false;
-let cloudAt = null, polling = false;   /* 云端最后修改时间、是否正在轮询 */
+let signedIn = false, session = null, saveTimer = null;
 
 function normalize(d) {
   return {
@@ -303,22 +302,48 @@ function localLoad() {
 }
 function localSave() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {} }
 
-/* ============ 云端（Supabase） ============ */
-const AUTH_KEY = "todo.auth";
-const SYNCED_KEY = "todo.synced";
-const DIRTY_KEY = "todo.dirty";    /* 本机有还没传到云端的改动 */
-const CLOUD_KEY = "todo.cloud";    /* 这台设备上次见到的云端内容 */
-const OFFLINE_KEY = "todo.offline";  /* 本机有"没登录时做的改动"（登录后不许拿它覆盖云端） */
+/* ============ 云端（Supabase）：一条待办一行，改哪条传哪条 ============ */
+const OLD_TABLE = "todo_data";      /* 老表：整包存一份，留着当备份，不再往里写 */
+const AUTH_KEY  = "todo.auth";
+const DIRTY_KEY = "todo.dirty";     /* 本机改了还没传上去的条目 { id: 1 } */
+const BASE_KEY  = "todo.base";      /* 每条待办上次在云端是第几版 { id: rev } */
+const TOMB_KEY  = "todo.tomb";      /* 本机删掉的条目 { id: 1 }：留个"墓碑"，别让别的设备把它复活 */
+const REV_KEY   = "todo.rev";       /* 云端最新版本号：下次只拉比它新的 */
+const CNT_KEY   = "todo.cnt";       /* 云端总条数：跟版本号一起看，漏写的也能发现 */
+const MIG_KEY   = "todo.migrated";  /* 从老版本升上来时做过一次"全量补传" */
+
+let dirty = {}, base = {}, tomb = {};
+let revSeen = null, cntSeen = null;
+let syncing = false, syncAgain = false;
+
+function readMap(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || "{}");
+    return (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
+  } catch (e) { return {}; }
+}
+function numOrNull(key) {
+  try { const v = Number(localStorage.getItem(key)); return (isFinite(v) && v > 0) ? v : null; }
+  catch (e) { return null; }
+}
+function loadMaps() {
+  dirty = readMap(DIRTY_KEY); base = readMap(BASE_KEY); tomb = readMap(TOMB_KEY);
+  revSeen = numOrNull(REV_KEY); cntSeen = numOrNull(CNT_KEY);
+}
+function saveMaps() {
+  try {
+    localStorage.setItem(DIRTY_KEY, JSON.stringify(dirty));
+    localStorage.setItem(BASE_KEY, JSON.stringify(base));
+    localStorage.setItem(TOMB_KEY, JSON.stringify(tomb));
+    if (revSeen === null) localStorage.removeItem(REV_KEY); else localStorage.setItem(REV_KEY, String(revSeen));
+    if (cntSeen === null) localStorage.removeItem(CNT_KEY); else localStorage.setItem(CNT_KEY, String(cntSeen));
+  } catch (e) {}
+}
+function clearMaps() { dirty = {}; base = {}; tomb = {}; revSeen = null; cntSeen = null; saveMaps(); }
+function hasUnsent() { return Object.keys(dirty).length > 0; }
+
 function loadSession() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); } catch (e) { return null; } }
 function saveSession(s) { try { s ? localStorage.setItem(AUTH_KEY, JSON.stringify(s)) : localStorage.removeItem(AUTH_KEY); } catch (e) {} }
-function setDirty() { try { localStorage.setItem(DIRTY_KEY, "1"); } catch (e) {} }
-function clearDirty() { try { localStorage.removeItem(DIRTY_KEY); } catch (e) {} }
-function hasUnsent() { try { return !!localStorage.getItem(DIRTY_KEY); } catch (e) { return false; } }
-function markOfflineEdit() { try { localStorage.setItem(OFFLINE_KEY, "1"); } catch (e) {} }
-function clearOfflineEdit() { try { localStorage.removeItem(OFFLINE_KEY); } catch (e) {} }
-function hasOfflineEdit() { try { return !!localStorage.getItem(OFFLINE_KEY); } catch (e) { return false; } }
-function rememberCloud(d) { try { localStorage.setItem(CLOUD_KEY, JSON.stringify(d)); } catch (e) {} }
-function lastCloud() { try { return JSON.parse(localStorage.getItem(CLOUD_KEY) || "null"); } catch (e) { return null; } }
 
 async function authPost(path, body) {
   const r = await fetch(SUPABASE_URL + "/auth/v1/" + path, {
@@ -342,19 +367,16 @@ async function signIn(email, password) {
   return setSession(await authPost("token?grant_type=password", { email, password }));
 }
 function signOut(silent) {
-  session = null; signedIn = false; cloudAt = null; cloudRaw = null; cloudEtag = null; saveSession(null);
+  session = null; signedIn = false; saveSession(null);
   /* 没登录 = 这台设备上什么都不留：待办全部清空，下次登录原样从云端拿回来。
      （不管是你自己点的退出，还是登录过期被踢，都一样清空。）
      唯一例外：还有没传上去的改动（比如断网时刚加的）——那种先留着，登录后补上去，绝不丢。 */
-  const keep = dirty || hasUnsent();
+  const keep = hasUnsent();
   if (!keep) {
     if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
     S = { v: 3, tasks: [] };
-    localSave(); dirty = false; clearDirty(); clearOfflineEdit();
-    try { localStorage.removeItem(CLOUD_KEY); localStorage.removeItem(SYNCED_KEY); } catch (e) {}
+    localSave(); clearMaps();
     render();
-  } else {
-    markOfflineEdit();
   }
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
@@ -380,65 +402,160 @@ async function api(path, opts) {
   if (!txt) return null;                        /* 204 或空响应体都算成功 */
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
-async function cloudLoad() {                    /* 返回 { data, at, raw }；云端还没数据时返回 null */
-  const rows = await api(TABLE + "?select=data,updated_at&user_id=eq." + session.user.id + "&limit=1");
-  if (!rows || !rows.length) return null;
-  return { data: normalize(rows[0].data || {}), at: new Date(rows[0].updated_at).getTime(), raw: rows[0].updated_at };
+
+/* ---------- 把云端这一行套到本机 ---------- */
+function applyRow(r) {
+  const b = base[r.id];
+  if (b !== undefined && r.rev <= b) return false;          /* 这个版本我已经看过了 */
+  if (r.deleted) {                                          /* 云端说这条删了 */
+    const i = S.tasks.findIndex(x => x.id === r.id);
+    if (i >= 0) S.tasks.splice(i, 1);
+    tomb[r.id] = 1; base[r.id] = r.rev; delete dirty[r.id];
+    return true;
+  }
+  const t = S.tasks.find(x => x.id === r.id);
+  const next = {
+    id: r.id, text: r.text || "", done: !!r.done, long: !!r.long,
+    createdAt: Number(r.created_at) || Date.now(),
+    doneAt: (r.done_at === null || r.done_at === undefined) ? null : Number(r.done_at),
+    order: Number(r.ord) || 0
+  };
+  if (t) Object.assign(t, next); else S.tasks.push(next);
+  base[r.id] = r.rev; delete tomb[r.id]; delete dirty[r.id];
+  return true;
 }
-let casOk = true;                               /* "条件写"能不能用；万一服务端不支持就退回普通写 */
-let cloudRaw = null;                            /* 上次见到的云端版本号（原文），条件写要用 */
-async function cloudSave() {
-  if (!signedIn || saving) return;
-  saving = true; if (!syncErr) setSync("off", "正在同步到云端…");
-  try {
-    for (let i = 0; i < 5; i++) {
-      const stamp = new Date().toISOString();
-      /* 快路径：上次轮询刚确认过云端没被人改过 → 不用先读，直接条件写（省一次往返，快一倍）。
-         条件写带着版本号：万一别人抢先写了，这一步就写不进去，下面老老实实读一遍再写。 */
-      if (cloudRaw && casOk) {
-        const fast = await api(TABLE + "?user_id=eq." + session.user.id + "&updated_at=eq." + encodeURIComponent(cloudRaw), {
-          method: "PATCH",
-          headers: { Prefer: "return=representation" },
-          body: JSON.stringify({ data: S, updated_at: stamp })
-        });
-        if (fast && fast.length) { savedOk(stamp); return; }
-      }
-      /* 1) 先读云端，把别的设备刚加的并进来。读不到就不写，本机数据先留着，下次再试 */
-      const row = await cloudLoad();
-      if (row) { cloudAt = row.at; cloudRaw = row.raw; absorb(row.data); }
-      /* 2) 条件写：只有云端还是我刚读到的那个版本才写。
-            别的设备抢先写了（返回空）就重读重试，绝不把别人的待办盖掉 */
-      if (row && casOk) {
-        const done = await api(TABLE + "?user_id=eq." + session.user.id + "&updated_at=eq." + encodeURIComponent(row.raw), {
-          method: "PATCH",
-          headers: { Prefer: "return=representation" },
-          body: JSON.stringify({ data: S, updated_at: stamp })
-        });
-        if (done && done.length) { savedOk(stamp); return; }
-        const again = await cloudLoad();
-        if (again && again.raw !== row.raw) continue;   /* 别人抢先了 → 重读再写 */
-        casOk = false;                                  /* 云端没变却写不进去 → 退回普通写 */
-      }
-      /* 普通写：云端还没数据，或条件写不可用 */
-      await api(TABLE + "?on_conflict=user_id", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: stamp })
-      });
-      savedOk(stamp); return;
+async function fetchRow(id) {
+  const rows = await api(TABLE + "?select=id,text,done,long,created_at,done_at,ord,deleted,rev&user_id=eq." +
+                       session.user.id + "&id=eq." + encodeURIComponent(id) + "&limit=1");
+  return rows && rows.length ? rows[0] : null;
+}
+
+/* ---------- 传：本机改动过的条目，一条一条传上去 ----------
+   只传"这一条里改过的字段"：别的设备改的其他字段不受影响；同一个字段谁后改谁赢。
+   这样两台设备同时改同一条也不会互相盖掉，更不会把你刚写的字悄悄丢掉。 */
+const ALL_FIELDS = ["text", "done", "long", "created_at", "done_at", "ord", "deleted"];
+function rowBody(t) {
+  return { user_id: session.user.id, id: t.id, text: t.text, done: t.done, long: t.long,
+           created_at: t.createdAt, done_at: t.doneAt, ord: t.order || 0, deleted: false };
+}
+async function insertRow(t) {
+  return await api(TABLE + "?on_conflict=user_id,id", {
+    method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
+    body: JSON.stringify(rowBody(t))
+  });
+}
+async function pushDirty() {
+  const ids = Object.keys(dirty);
+  let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
+  for (const id of ids) {
+    const t = S.tasks.find(x => x.id === id);
+    const isTomb = !!tomb[id];
+    const mask = dirty[id] || {};
+    if (!t && !isTomb) { delete dirty[id]; continue; }             /* 本机已经没这条了 */
+    const haveBase = base[id] !== undefined;
+    if (!t && isTomb && !haveBase) {                              /* 云端从来没有过这条：本机删掉就行 */
+      delete dirty[id]; delete tomb[id]; delete base[id]; continue;
     }
-    throw new Error("云端一直有人在写，稍后再试");
-  } catch (e) { syncFailed("未同步 · 数据在本机"); }
-  finally { saving = false; }
+    const q = TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id);
+    if (!t) {
+      /* 删除：把云端那一行标成"已删"。删了就是删了，别的设备改过它也不复活。 */
+      const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
+                                  body: JSON.stringify({ deleted: true }) });
+      if (rows && rows.length) base[id] = rows[0].rev; else delete base[id];
+      delete dirty[id];
+    } else if (haveBase) {
+      /* 改过的条目：只带改过的字段 */
+      const body = {};
+      if (mask.text) body.text = t.text;
+      if (mask.done) body.done = t.done;
+      if (mask.long) body.long = t.long;
+      if (mask.created_at) body.created_at = t.createdAt;
+      if (mask.done_at) body.done_at = t.doneAt;
+      if (mask.ord) body.ord = t.order || 0;
+      if (mask.deleted) body.deleted = false;
+      if (Object.keys(body).length) {
+        const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
+                                    body: JSON.stringify(body) });
+        if (rows && rows.length) base[id] = rows[0].rev;
+        else { const ins = await insertRow(t); if (ins && ins.length) base[id] = ins[0].rev; }
+      }
+      delete dirty[id];
+    } else {
+      /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
+      const rows = await insertRow(t);
+      if (rows && rows.length) base[id] = rows[0].rev;
+      else { took++; const row = await fetchRow(id); if (row) applyRow(row); }
+      delete dirty[id];
+    }
+  }
+  saveMaps();
+  return took;
 }
-function savedOk(stamp) {
-  cloudAt = new Date(stamp).getTime();
-  cloudRaw = stamp;                            /* 云端现在就是这个版本 */
-  cloudEtag = null;                            /* 标签作废：下次轮询重新拿一个 */
-  dirty = false; clearDirty(); rememberCloud(S);
-  try { localStorage.setItem("todo.cas", casOk ? "1" : "0"); } catch (e) {}
-  setSync("on", "已同步到云端");
-  blinkDot();                                   /* 绿点闪一下：这次改动已经传到云端了 */
+
+/* ---------- 拿：云端变了的条目，一条一条拿回来 ---------- */
+async function pullChanges() {
+  /* 往前多看 50 版：防止"刚写完还没落库"的那一条被漏掉（多拿到的都是已经看过的，自动跳过） */
+  const from = revSeen === null ? null : Math.max(0, revSeen - 50);
+  let q = TABLE + "?select=id,text,done,long,created_at,done_at,ord,deleted,rev&user_id=eq." + session.user.id;
+  if (from !== null) q += "&rev=gt." + from;
+  q += "&order=rev.asc&limit=5000";
+  const rows = await api(q);
+  if (!rows || !rows.length) return 0;
+  let n = 0;
+  for (const r of rows) {
+    if (applyRow(r)) n++;
+    if (revSeen === null || r.rev > revSeen) revSeen = r.rev;
+  }
+  saveMaps();
+  return n;
+}
+
+/* ---------- 一次完整的同步：先传本机改的，再拿云端变的 ---------- */
+async function syncNow() {
+  if (!signedIn) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  try {
+    firstRun();
+    const took = await pushDirty();
+    const got = await pullChanges();
+    if (got || took) {
+      localSave();
+      if (!document.body.classList.contains("is-dragging")) render();
+      if (got) blinkDot();                             /* 别的设备刚改了东西：绿点闪一下，让你看见 */
+    }
+    setSync("on", "已同步到云端");
+    if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
+  } catch (e) { syncFailed("未同步 · 数据在本机", true); }
+  finally {
+    syncing = false;
+    if (syncAgain) { syncAgain = false; setTimeout(syncNow, 60); }
+  }
+}
+/* 老版本升上来：云端可能还没有本机这些条目。
+   把本机现有的都当成"还没传"——云端没有的补上去，云端已有的以云端为准。 */
+function firstRun() {
+  try { if (localStorage.getItem(MIG_KEY) === "1") return; } catch (e) {}
+  for (const t of S.tasks) {
+    const d = dirty[t.id] || (dirty[t.id] = {});
+    ALL_FIELDS.forEach(f => { d[f] = 1; });
+  }
+  try { localStorage.setItem(MIG_KEY, "1"); } catch (e) {}
+  saveMaps();
+}
+
+/* 本机改动后调用：记下"哪几条、哪几个字段改了"，0.4 秒没新改动就传上去 */
+function scheduleSave(ids, fields) {
+  localSave();
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => {
+    if (!id) return;
+    const d = dirty[id] || (dirty[id] = {});
+    (fields || ALL_FIELDS).forEach(f => { d[f] = 1; });
+  });
+  saveMaps();
+  if (!signedIn) return;                            /* 没登录：先记着，登录后补传 */
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(syncNow, 400);
 }
 function blinkDot() {
   const b = $("btnMore");
@@ -446,60 +563,6 @@ function blinkDot() {
   b.classList.add("blink");
   setTimeout(() => b.classList.remove("blink"), 950);
 }
-function scheduleSave() {
-  localSave(); setDirty(); dirty = true;
-  if (!signedIn) { markOfflineEdit(); return; }   /* 没登录时的改动：登录后不许覆盖云端 */
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(cloudSave, 400);       /* 0.4 秒没新改动就上传（原来 0.8 秒） */
-}
-async function syncFromCloud() {
-  if (!signedIn) return;
-  setSync("off", "正在读取云端…");
-  try {
-    const row = await cloudLoad();
-    if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
-    const cloud = row.data; cloudAt = row.at; cloudRaw = row.raw;
-    if (hasUnsent() && hasOfflineEdit()) {
-      /* 这些改动是"没登录的时候"做的（比如退出后误删）。
-         绝不能拿去覆盖云端：云端的待办全部保留，本机新加的补上去，删掉的不算数。 */
-      clearOfflineEdit();
-      const have = new Set(cloud.tasks.map(t => t.id));
-      const extra = S.tasks.filter(t => !have.has(t.id));          /* 本机新加的 */
-      const gone = cloud.tasks.filter(t => !S.tasks.some(x => x.id === t.id)).length;   /* 没登录时删掉的 */
-      S = normalize({ tasks: cloud.tasks.concat(extra) });
-      localSave(); dirty = false; clearDirty(); render();
-      if (extra.length) { setSync("off", "正在上传到云端…"); await cloudSave(); }
-      else { rememberCloud(S); markSynced(); setSync("on", "已同步到云端"); blinkDot(); }
-      if (gone) toast("云端的 " + gone + " 条待办已恢复（没登录时删掉的不算数）", null, 6000, "good");
-      return;
-    }
-    if (hasUnsent()) {
-      /* 本机有没传上去的改动：绝不能让云端把它盖掉。
-         只把"云端新加、这台设备还没见过"的待办补进来，本机删掉的不复活。 */
-      absorb(cloud);
-      setSync("off", "正在上传到云端…");
-      await cloudSave(); markSynced();
-      return;
-    }
-    /* 这台设备第一次跟云端对上（或刚从旧版升上来）：本机和云端并起来，只补不删，谁的待办都不丢 */
-    if (!lastCloud() && S.tasks.length) {
-      const have = new Set(cloud.tasks.map(t => t.id));
-      const extra = S.tasks.filter(t => !have.has(t.id));
-      if (extra.length) {
-        S = normalize({ tasks: cloud.tasks.concat(extra) });
-        localSave(); render();
-        setSync("off", "正在上传到云端…");
-        await cloudSave(); markSynced();
-        return;
-      }
-    }
-    S = cloud; localSave(); dirty = false; render();
-    rememberCloud(cloud); markSynced();
-    setSync("on", "已同步到云端");
-    blinkDot();                                   /* 刚从云端拉了数据下来，绿点也闪一下 */
-  } catch (e) { syncFailed("未同步 · 数据在本机", true); }
-}
-function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
 let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
 function setSync(state, text) {
   $("btnMore").title = text;                     /* 详细状态：鼠标放在齿轮上能看到 */
@@ -537,96 +600,47 @@ function syncFailed(msg, quiet) {
   }
 }
 
-/* ============ 实时同步：页面开着时每隔几秒看一眼云端 ============ */
-const POLL_MS = 1000;
-/* 把"云端新加、这台设备还没见过"的待办补进本机：只补不删，本机删掉的不复活 */
-function absorb(cloud) {
-  const mine = new Set(S.tasks.map(t => t.id));
-  const known = new Set((((lastCloud() || {}).tasks) || []).map(t => t.id));
-  const add = cloud.tasks.filter(t => !mine.has(t.id) && !known.has(t.id));
-  if (!add.length) return false;
-  S = normalize({ tasks: S.tasks.concat(add) });
-  localSave();
-  if (!document.body.classList.contains("is-dragging")) render();   /* 正在拖动排序就先不重画 */
-  return true;
+/* ============ 定时看一眼云端：变了就把变的那几条拿回来 ============ */
+const POLL_MS = 2000;
+/* 只问"最新版本号 + 总条数"两个数（很小的一个请求）；跟上次不一样才去拿数据 */
+async function cloudHead() {
+  const s = await keepFresh(); if (!s) throw new Error("未登录");
+  const r = await fetch(SUPABASE_URL + "/rest/v1/" + TABLE +
+                        "?select=rev&user_id=eq." + session.user.id + "&order=rev.desc&limit=1", {
+    headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token, Prefer: "count=exact" }
+  });
+  if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
+  if (!r.ok) throw new Error("请求失败 " + r.status);
+  const rows = await r.json().catch(() => []);
+  const maxRev = rows && rows.length ? Number(rows[0].rev) : 0;
+  const cr = r.headers.get("Content-Range") || "";          /* 形如 0-0/123 */
+  const cnt = cr ? Number(cr.split("/")[1]) : null;
+  return { maxRev: maxRev, cnt: isFinite(cnt) ? cnt : null };
 }
-/* 本机有没传上去的改动时：读云端、合并、再传（cloudSave 里都做了） */
-async function retryUp() {
-  if (saving || polling) return;
-  polling = true;
-  try { await cloudSave(); }
-  finally { polling = false; }
-}
-async function cloudStamp() {
-  const rows = await api(TABLE + "?select=updated_at&user_id=eq." + session.user.id + "&limit=1");
-  return rows && rows.length ? new Date(rows[0].updated_at).getTime() : null;
-}
-/* 轮询：带着上次拿到的"版本标签"去问云端。
-   没变 → 云端只回一个空的"没变"（省流量）；变了 → 直接把新数据带回来。
-   一次请求就搞定（原来要先问"变了吗"、再去取数据，两次请求，慢一倍）。
-   万一服务端不认这个标签（每次都把数据整份发回来），试 3 次就自动退回老办法。 */
-let cloudEtag = null, etagMiss = 0, etagOff = false;
-async function pollCloud() {
-  if (!signedIn || polling) return;
+async function syncTick() {
+  if (!signedIn || syncing) return;
   if (document.visibilityState !== "visible") return;
   if (document.body.classList.contains("is-dragging")) return;      /* 正在拖动排序 */
-  if (detailId !== null) return;                                   /* 二级页面开着：先别覆盖列表 */
-  if (dirty || hasUnsent()) { retryUp(); return; }                  /* 本机有没传上去的改动，再试一次 */
-  refreshDot();                                                   /* 每轮都把圆点摆对，网络状态变了马上反映 */
-  polling = true;
+  if (detailId !== null) return;                                   /* 二级页面开着：先别动列表 */
+  refreshDot();                                                    /* 每轮都把圆点摆对，网络状态变了马上反映 */
+  if (hasUnsent()) { syncNow(); return; }                          /* 有没传上去的，直接传 */
   try {
-    if (!etagOff) {
-      const h = { apikey: SUPABASE_KEY, Authorization: "Bearer " + session.access_token,
-                  "Content-Type": "application/json" };
-      if (cloudEtag) h["If-None-Match"] = cloudEtag;
-      const r = await fetch(SUPABASE_URL + "/rest/v1/" + TABLE +
-                            "?select=data,updated_at&user_id=eq." + session.user.id + "&limit=1", { headers: h });
-      if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
-      if (r.status === 304) {                                     /* 云端没变 */
-        etagMiss = 0;
-        if (syncErr) setSync("on", "已同步到云端");
-        return;
-      }
-      if (!r.ok) throw new Error("请求失败 " + r.status);
-      const rows = await r.json();
-      if (!rows || !rows.length) return;                          /* 云端还没数据 */
-      const at = new Date(rows[0].updated_at).getTime();
-      const changed = at !== cloudAt;
-      if (cloudEtag && !changed) { if (++etagMiss >= 3) etagOff = true; }   /* 认不出标签 → 退回老办法 */
-      else etagMiss = 0;
-      cloudEtag = r.headers.get("ETag") || null;
-      if (!changed) { if (syncErr) setSync("on", "已同步到云端"); return; }
-      cloudAt = at; cloudRaw = rows[0].updated_at;
-      S = normalize(rows[0].data || {}); localSave(); render();
-      rememberCloud(S);
-      setSync("on", "已同步到云端");
-      blinkDot();                                   /* 别的设备刚改了东西：绿点也闪一下，让你看见 */
-      return;
-    }
-    const at = await cloudStamp();
-    if (at === null) return;                                        /* 云端还没数据 */
-    if (cloudAt === null) { cloudAt = at; }                         /* 开页时没读成云端：这次补读 */
-    else if (at === cloudAt) {                                      /* 没变化 */
-      if (syncErr) setSync("on", "已同步到云端");                   /* 网络回来了，红点灭掉 */
-      return;
-    }
-    const row = await cloudLoad();
-    if (!row) return;
-    cloudAt = row.at; cloudRaw = row.raw;
-    S = row.data; localSave(); render();
-    rememberCloud(row.data);
-    setSync("on", "已同步到云端");
-    blinkDot();                                   /* 别的设备刚改了东西：绿点也闪一下，让你看见 */
-  } catch (e) { syncFailed("网络异常 · 数据在本机", true); }   /* 网络异常也亮红点，但不弹窗打扰 */
-  finally { polling = false; }
+    const h = await cloudHead();
+    const changed = revSeen === null || h.maxRev !== revSeen ||
+                    (h.cnt !== null && cntSeen !== null && h.cnt !== cntSeen);
+    if (h.cnt !== null) cntSeen = h.cnt;
+    saveMaps();
+    if (changed) syncNow();
+    else if (syncErr) setSync("on", "已同步到云端");               /* 网络回来了，红点灭掉 */
+  } catch (e) { syncFailed("网络异常 · 数据在本机", true); }        /* 网络异常也亮红点，但不弹窗打扰 */
 }
-setInterval(pollCloud, POLL_MS);
-/* 网络一断就亮红点，不等你动手；网络一回来立刻查一次，快点变绿 */
+setInterval(syncTick, POLL_MS);
+/* 网络一断就亮红点，不等你动手；网络一回来立刻同步一次，快点变绿 */
 window.addEventListener("offline", () => { syncFailed("网络已断开 · 数据在本机", true); });
 window.addEventListener("online", () => {
   refreshDot();
   if (!signedIn) { syncErr = false; setSync("no", "点这里登录，登录后自动同步"); return; }
-  pollCloud();
+  syncNow();
 });
 
 /* ============ 提示 ============ */
@@ -711,13 +725,14 @@ function layoutRules() {
 /* ============ 操作 ============ */
 function addTask(text) {
   text = text.trim(); if (!text) return false;
-  S.tasks.unshift({ id: uid(), text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null, order: 0 });
-  scheduleSave(); render(); return true;
+  const id = uid();
+  S.tasks.unshift({ id: id, text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null, order: 0 });
+  scheduleSave(id); render(); return true;
 }
 function toggle(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
-  scheduleSave(); render();
+  scheduleSave(id, ["done", "done_at"]); render();
 }
 let armId = null, armTimer = null;
 function remove(id) {
@@ -725,8 +740,9 @@ function remove(id) {
   clearTimeout(armTimer); armId = null;
   const snap = S.tasks.slice();
   S.tasks = S.tasks.filter(x => x.id !== id);
-  scheduleSave(); render();
-  toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
+  tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
+  scheduleSave(id, ["deleted"]); render();
+  toast("已删除", () => { S.tasks = snap; delete tomb[id]; scheduleSave(id, ["deleted"]); render(); });
 }
 /* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
 const ARM_MS = 500;
@@ -771,7 +787,7 @@ function unlockDetailText() {
 function saveDetailText() {                    /* 把框里的文字存回这条待办 */
   const t = S.tasks.find(x => x.id === detailId); if (!t) return null;
   const v = $("dtText").value.trim();
-  if (v && v !== t.text) { t.text = v; scheduleSave(); }
+  if (v && v !== t.text) { t.text = v; scheduleSave(detailId, ["text"]); }
   return t;
 }
 function closeDetail() {
@@ -966,11 +982,12 @@ function endDrag() {
   finalRows.forEach(el => list.appendChild(el));
 
   if (d.moved) {
+    const moved = [];
     finalRows.forEach((el, i) => {
       const t = S.tasks.find(x => x.id === el.dataset.id);
-      if (t) t.order = i + 1;
+      if (t) { t.order = i + 1; moved.push(t.id); }
     });
-    scheduleSave();
+    scheduleSave(moved, ["ord"]);
   }
   layoutRules();
 
@@ -1109,7 +1126,7 @@ async function checkVersion() {
   if (document.visibilityState !== "visible") return;
   if (detailId !== null || dg || press) return;        /* 正在看详情 / 正在拖动 */
   if ($("input").value.trim()) return;                  /* 正在打字 */
-  if (dirty || hasUnsent() || saving) return;           /* 有改动还没传上去，先别动 */
+  if (hasUnsent() || syncing) return;                   /* 有改动还没传上去，先别动 */
   verChecking = true;
   try {
     const r = await fetch(location.pathname + "?_t=" + Date.now(), { cache: "no-store" });
@@ -1146,7 +1163,7 @@ $("dlgForm").onsubmit = async (e) => {
   try {
     await signIn(email, pass);
     closeLogin();
-    await syncFromCloud();
+    await syncNow();
     toast("登录成功");
   } catch (err) {
     $("dlgMsg").textContent = err.message || "登录失败";
@@ -1167,6 +1184,7 @@ document.addEventListener("keydown", (e) => {
 /* ============ 启动 ============ */
 async function initAuth() {
   const local = localLoad(); if (local) S = local;
+  loadMaps();
   render();
   let ab = "0";
   try { ab = localStorage.getItem(AB_KEY) || "0"; } catch (e) {}
@@ -1177,7 +1195,7 @@ async function initAuth() {
   if (!session) { setSync("no", "点这里登录，登录后自动同步"); return; }
   try {
     await keepFresh();
-    await syncFromCloud();
+    await syncNow();
   } catch (e) {
     /* 断网打不开：先当"已登录"用着（照样能加任务），等网络回来再续期；
        只有服务器明确说登录失效，才真的踢下线。 */
@@ -1188,7 +1206,7 @@ async function initAuth() {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !signedIn) return;
-  if (dirty || hasUnsent()) retryUp(); else syncFromCloud();   /* 回到前台立刻同步，不等下一轮 */
+  syncNow();                                              /* 回到前台立刻同步，不等下一轮 */
 });
 
 initAuth();
