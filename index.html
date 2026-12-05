@@ -64,6 +64,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
                    border-radius: 50%; background: #34c77b; box-shadow: 0 0 0 2px rgba(255,255,255,.9); }
 .icon-btn.warn::after { background: #ff5b5b; }
+/* 改动成功传到云端时，绿点闪两下，让你亲眼看到"这次加上了" */
+.icon-btn.blink::after { animation: dotblink .9s ease-out; }
+@keyframes dotblink {
+  0%   { transform: scale(1);   box-shadow: 0 0 0 2px rgba(255,255,255,.9), 0 0 0 0 rgba(52,199,123,.9); }
+  25%  { transform: scale(2.1); box-shadow: 0 0 0 2px rgba(255,255,255,.9), 0 0 0 10px rgba(52,199,123,0); }
+  50%  { transform: scale(1);   box-shadow: 0 0 0 2px rgba(255,255,255,.9), 0 0 0 0 rgba(52,199,123,.7); }
+  75%  { transform: scale(1.8); box-shadow: 0 0 0 2px rgba(255,255,255,.9), 0 0 0 8px rgba(52,199,123,0); }
+  100% { transform: scale(1);   box-shadow: 0 0 0 2px rgba(255,255,255,.9), 0 0 0 0 rgba(52,199,123,0); }
+}
 
 /* ---------- 更多菜单 ---------- */
 .menu { position: absolute; top: 72px; right: var(--gut); z-index: 30; width: 300px; max-width: calc(100vw - 24px); padding: 8px;
@@ -147,6 +156,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .del svg { width: 15px; height: 15px; stroke-width: 1.4; }
 .del.arm { opacity: 1; background: #e5484d; color: #fff; font-size: 12px; font-weight: 600; }
 .del.arm:hover { background: #d1383d; }
+/* 每条待办右边的小日期：这条是什么时候加进来的 */
+.row .date { flex: none; font-size: 12px; color: var(--muted); opacity: .85; white-space: nowrap; }
 
 /* 任务空白区域可排序：手机长按，电脑按住直接拖 */
 .row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; cursor: grab; }
@@ -378,6 +389,13 @@ function savedOk(stamp) {
   dirty = false; clearDirty(); rememberCloud(S);
   try { localStorage.setItem("todo.cas", casOk ? "1" : "0"); } catch (e) {}
   setSync("on", "已同步到云端");
+  blinkDot();                                   /* 绿点闪一下：这次改动已经传到云端了 */
+}
+function blinkDot() {
+  const b = $("btnMore");
+  b.classList.remove("blink"); void b.offsetWidth;   /* 重新触发动画 */
+  b.classList.add("blink");
+  setTimeout(() => b.classList.remove("blink"), 950);
 }
 function scheduleSave() {
   localSave(); setDirty(); dirty = true;
@@ -385,7 +403,7 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(cloudSave, 800);
 }
-async function syncFromCloud(tip) {
+async function syncFromCloud() {
   if (!signedIn) return;
   setSync("off", "正在读取云端…");
   try {
@@ -398,7 +416,6 @@ async function syncFromCloud(tip) {
       absorb(cloud);
       setSync("off", "正在上传到云端…");
       await cloudSave(); markSynced();
-      if (tip) toast("已把没传上去的改动补传");
       return;
     }
     /* 这台设备第一次跟云端对上（或刚从旧版升上来）：本机和云端并起来，只补不删，谁的待办都不丢 */
@@ -410,15 +427,13 @@ async function syncFromCloud(tip) {
         localSave(); render();
         setSync("off", "正在上传到云端…");
         await cloudSave(); markSynced();
-        if (tip) toast("已把本机和云端的待办合并");
         return;
       }
     }
     S = cloud; localSave(); dirty = false; render();
     rememberCloud(cloud); markSynced();
     setSync("on", "已同步到云端");
-    if (tip) toast("已是最新");
-  } catch (e) { syncFailed("未同步 · 数据在本机", !tip); }
+  } catch (e) { syncFailed("未同步 · 数据在本机", true); }
 }
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
 let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
@@ -529,6 +544,10 @@ function shown() {
 }
 
 /* ============ 渲染 ============ */
+function dateLabel(ts) {                       /* 这条待办是哪天加进来的 */
+  const d = new Date(ts || Date.now()), y = d.getFullYear();
+  return (y === new Date().getFullYear() ? "" : y + "年") + (d.getMonth() + 1) + "月" + d.getDate() + "日";
+}
 function render() {
   document.querySelectorAll("#seg button").forEach(b => {
     b.classList.toggle("on", b.dataset.v === ui.view);
@@ -540,6 +559,7 @@ function render() {
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + t.id + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
       '<span class="txt" data-act="edit">' + esc(t.text) + '</span>' +
+      '<span class="date" title="加入日期">' + dateLabel(t.createdAt) + '</span>' +
       (t.done ?
         '<button class="del' + (armId === t.id ? " arm" : "") + '" data-act="del" title="删除" aria-label="删除">' +
           (armId === t.id ? '<span>删除?</span>' : '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>') +
@@ -877,11 +897,9 @@ $("btnExport").onclick = () => {
   $("menu").classList.add("hide");
 };
 
-$("btnSync").onclick = async () => {
+$("btnSync").onclick = () => {
   $("menu").classList.add("hide");
-  if (!signedIn) return openLogin();
-  if (dirty) { await cloudSave(); return; }
-  syncFromCloud(true);
+  if (!signedIn) openLogin();     /* 没登录时点这里登录；已登录就只是显示状态，不用点 */
 };
 $("btnLogout").onclick = () => { $("menu").classList.add("hide"); signOut(false); };
 
@@ -903,7 +921,7 @@ $("dlgForm").onsubmit = async (e) => {
     await signIn(email, pass);
     $("btnLogout").classList.remove("hide");
     closeLogin();
-    await syncFromCloud(false);
+    await syncFromCloud();
     toast("登录成功");
   } catch (err) {
     $("dlgMsg").textContent = err.message || "登录失败";
@@ -927,12 +945,12 @@ async function initAuth() {
   try {
     await keepFresh();
     $("btnLogout").classList.remove("hide");
-    await syncFromCloud(false);
+    await syncFromCloud();
   } catch (e) { signOut(true); }
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !signedIn) return;
-  if (dirty || hasUnsent()) retryUp(); else syncFromCloud(false);   /* 回到前台立刻同步，不等下一轮 */
+  if (dirty || hasUnsent()) retryUp(); else syncFromCloud();   /* 回到前台立刻同步，不等下一轮 */
 });
 
 initAuth();
