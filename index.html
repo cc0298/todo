@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="37">
+<meta name="app-ver" content="38">
 <title>我的待办</title>
 <style>
 :root {
@@ -384,7 +384,11 @@ async function authPost(path, body) {
     body: JSON.stringify(body)
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error_description || j.msg || j.message || ("登录失败 " + r.status));
+  if (!r.ok) {
+    const err = new Error(j.error_description || j.msg || j.message || ("登录失败 " + r.status));
+    err.status = r.status;                         /* 续期时要分清"登录真失效"和"服务器暂时坏了" */
+    throw err;
+  }
   return j;
 }
 function setSession(j) {
@@ -461,7 +465,9 @@ async function api(path, opts) {
    脏标记也留着下一轮传 —— 不然同步那一下子的工夫，你刚写的字会被云端的旧内容盖掉。 */
 function applyRow(r, force) {
   const b = base[r.id];
-  if (b !== undefined && r.rev <= b && !r.deleted) return false;   /* 这个版本我已经看过了；云端说"删了"的例外：那必须照办 */
+  if (b !== undefined && (r.rev < b || (r.rev === b && !r.deleted))) return false;
+  /* 老版本（包括老的删除回包）一律不许倒盖；同版本的删除仍要照办，
+     因为"新增后同 rev 被删"正是最近删除要同步的状态。 */
   if (r.deleted) {                                          /* 云端说这条删了 */
     const i = S.tasks.findIndex(x => x.id === r.id);
     const fresh = i >= 0 || !tomb[r.id] || base[r.id] !== r.rev || !!dirty[r.id];   /* 本机是不是还没照办 */
@@ -531,6 +537,17 @@ async function pushDirtyOnce() {
   const moved = id => !!dirty[id] && (dirty[id]._t || 0) !== stamp[id];
   const clearSent = id => { if (!moved(id)) delete dirty[id]; };
   const killed = id => !S.tasks.some(x => x.id === id) || !!tomb[id];
+  /* 上传回显也是一条完整的云端记录：该套的字段要套回来（另一台设备可能同时改了别的字段）。
+     但比本机已知版本还旧的回包直接忽略，更不许因为它清掉未上传记号。 */
+  const acceptRow = (id, row) => {
+    if (!row) return false;
+    const b = base[id];
+    if (b !== undefined && row.rev < b) return false;
+    const changed = moved(id);
+    applyRow(row, !changed);                    /* 期间又改了：只补别的字段；没再改：整行按回显对齐 */
+    if (!changed) delete dirty[id];
+    return true;
+  };
   let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
   let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
   let goneN = 0;                                  /* 云端亲口确认"已经彻底没有了"、本机也跟着去掉的条数 */
@@ -561,28 +578,35 @@ async function pushDirtyOnce() {
         const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
                                     body: JSON.stringify(body) });
         if (killed(id)) { dels.push(id); continue; }      /* 传的过程中你把它删了：云端那条立刻补标已删 */
-        if (rows && rows.length) { base[id] = rows[0].rev; clearSent(id); }
+        if (rows && rows.length) { acceptRow(id, rows[0]); sent++; }
         else {
-          /* 云端没接住（没回显这一行）。以前这里的做法是"重新插一行" —— 结果别的设备清空了最近删除以后，
-             这里会把早就删掉的老条目原样插回云端（"鬼影复活"）。现在改成：单独再读一次，以读到的为准。
-             读到还在 → 云端说了算；读到没有 → 才认定它真的被彻底删了，本机这条也去掉。 */
+          /* 云端没接住（没回显这一行）。单独再读一次；读到的也按"新旧版本 + 本机脏字段"合并，
+             绝不因为一次重试就把刚写的内容整行盖掉。 */
           const row = await fetchRow(id);
+          if (killed(id)) { dels.push(id); continue; }
           if (row) {
-            if (!moved(id)) applyRow(row, true);   /* 期间你又改过这条：以本机为准，记号留着下一轮重传 */
+            acceptRow(id, row);
           } else if (!moved(id)) {
             clearSent(id);
             if (dropLocalGone(id)) goneN++;
           }
         }
-        sent++;
       } else clearSent(id);
     } else {
-      /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
+      /* 新加的条目：先插入。若发现云端已有同 id，多半是上次已经插入、只是回包丢了；
+         这时只能合并云端没被我改过的字段，本机待传字段必须留下，下一轮继续传。 */
       const rows = await insertRow(t);
       if (killed(id)) { dels.push(id); continue; }        /* 刚插进云端你就把它删了：立刻补标已删，绝不留孤儿 */
-      if (rows && rows.length) { base[id] = rows[0].rev; sent++; }
-      else { took++; const row = await fetchRow(id); if (row && !moved(id)) applyRow(row, true); }
-      clearSent(id);
+      if (rows && rows.length) { acceptRow(id, rows[0]); sent++; }
+      else {
+        const row = await fetchRow(id);
+        if (killed(id)) { dels.push(id); continue; }      /* 读取期间又删了：不能被旧回包复活 */
+        if (row) {
+          applyRow(row, false);                           /* 只补本机没改的字段，dirty 原样保留 */
+          syncAgain = true;                               /* 已有 base 了，紧接着把留下的字段传上去 */
+        }
+        /* 云端这条刚好又被彻底删了：本机新任务和 dirty 都留着，下一轮重新插入，不能凭空放生。 */
+      }
     }
   }
   /* 删除：一批一起传（50 条一个请求）。删了就是删了，别的设备改过它也不复活。
@@ -595,7 +619,13 @@ async function pushDirtyOnce() {
     const got = {};
     for (const r of rows || []) got[r.id] = r;
     for (const id of part) {
-      if (got[id]) { base[id] = got[id].rev; clearSent(id); sent++; continue; }
+      if (got[id]) {
+        const row = got[id], b = base[id];
+        if (b === undefined || row.rev >= b) {       /* 旧删除回包不许把更新的 base 拉倒退，也不许清掉新记号 */
+          base[id] = row.rev; clearSent(id);
+        }
+        sent++; continue;
+      }
       /* 云端没回显这一行：多半是它已经被彻底删掉了（别的设备清空了最近删除）。
          单独再读一次确认（保险 ①）：真没有了 → "我删过了"的记号也用不上了，顺手清掉；
          还在（只是这次没传成）→ 记号留着，下一轮接着传。 */
@@ -758,7 +788,8 @@ async function reconcile() {
     for (const r of list.rows) cloud[r.id] = r;
     const localIds = new Set(S.tasks.map(x => x.id));
     let removed = 0, updated = 0, cleaned = 0;
-    const want = [];                               /* 要把整条拿回来的 */
+    const want = [];                               /* 要把整条拿回来的；同时记下当时有没有本机改动 */
+    const wantOne = id => want.push({ id: id, mark: dirty[id] ? ((dirty[id]._t || 0)) : 0 });
     const suspect = [];                            /* 第一遍名单里没有的：马上再读一遍确认 */
     for (const t of S.tasks.slice()) {
       const c = cloud[t.id];
@@ -772,7 +803,7 @@ async function reconcile() {
       }
       if (dirty[t.id]) continue;
       if (base[t.id] === c.rev && !tomb[t.id] && !c.deleted) continue;   /* 版本号对得上、也没被删：两边一致，不用动 */
-      want.push(t.id);
+      wantOne(t.id);
     }
     for (const id in cloud) {
       if (localIds.has(id) || dirty[id]) continue;
@@ -783,25 +814,39 @@ async function reconcile() {
           scheduleSave(id, ["deleted"]);               /* 云端漏标已删（上传途中删除的那种）：把删除补传上去，别的设备就不会再冒出它 */
           continue;
         }
-        want.push(id);                                 /* 云端那边又动过它：版本对不上，以云端为准 */
+        wantOne(id);                                 /* 云端那边又动过它：版本对不上，以云端为准 */
         continue;
       }
-      want.push(id);                                   /* 云端活着、本机列表里却没有的：补回来 */
+      wantOne(id);                                   /* 云端活着、本机列表里却没有的：补回来 */
     }
     if (list.complete) {                           /* 名单里已经没有的记号 = 那一行被彻底删了：记号清掉 */
       for (const id in tomb) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete tomb[id]; delete base[id]; cleaned++; }
       for (const id in base) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete base[id]; cleaned++; }
     }
     const sel = "select=id,text,done,long,created_at,done_at,ord,deleted,rev&user_id=eq." + session.user.id + "&";
+    const marks = {};
+    const applyFetched = (row, mark) => {
+      const now = dirty[row.id] ? (dirty[row.id]._t || 0) : 0;
+      if (now !== mark) {                            /* 等网络时你又动了这条：绝不整行硬盖 */
+        if (tomb[row.id] && !row.deleted) return false;  /* 刚删掉：旧回包不许把它复活 */
+        return applyRow(row, false);                 /* 刚编辑：只补别的字段，新改动和记号都留下 */
+      }
+      return applyRow(row, true);
+    };
     const safe = [];
-    for (const id of want) {
-      if (SAFE_ID.test(id)) safe.push(id);
-      else { const row = await fetchRow(id); if (gen !== authGen) return null; if (row && applyRow(row, true)) updated++; }
+    for (const w of want) {
+      marks[w.id] = w.mark;
+      if (SAFE_ID.test(w.id)) safe.push(w.id);
+      else {
+        const row = await fetchRow(w.id);
+        if (gen !== authGen) return null;
+        if (row && applyFetched(row, w.mark)) updated++;
+      }
     }
     for (let i = 0; i < safe.length; i += 100) {   /* 100 条一批把整行拿回来 */
       const rows = await api(TABLE + "?" + sel + "id=in.(" + safe.slice(i, i + 100).join(",") + ")&limit=1000");
       if (gen !== authGen) return null;
-      for (const r of rows || []) if (applyRow(r, true)) updated++;
+      for (const r of rows || []) if (applyFetched(r, marks[r.id])) updated++;
     }
     if (suspect.length) {                          /* 疑似被彻底删掉：立刻再读一遍名单，两遍都确认没有才删 */
       const again = await fetchIdPages();
@@ -844,7 +889,10 @@ function scheduleSave(ids, fields) {
     if (!id) return;
     const d = dirty[id] || (dirty[id] = {});
     (fields || ALL_FIELDS).forEach(f => { d[f] = 1; });
-    d._t = ++dirtySeq;                              /* 用计数器不用时间：同一毫秒里连改两次也分得清 */
+    /* dirty 会跨刷新保存，内存计数器却会归零。每次都先越过现存最大编号，
+       防止刷新后的第一次修改撞上旧编号，被正在跑的上传误以为"没再改过"。 */
+    for (const k in dirty) dirtySeq = Math.max(dirtySeq, Number(dirty[k] && dirty[k]._t) || 0);
+    d._t = ++dirtySeq;
   });
   saveMaps();
   clearTimeout(saveTimer);
@@ -1738,11 +1786,13 @@ async function initAuth() {
     await syncNow();
     maybePurge();                                   /* 顺手清一下最近删除里超过 30 天的 */
   } catch (e) {
-    /* 断网打不开：先当"已登录"用着（照样能加任务），等网络回来再续期；
-       只有服务器明确说登录失效，才真的踢下线。 */
-    if (!navigator.onLine || e instanceof TypeError) {
+    /* 只有服务器明确说"登录凭证无效"（400/401）才退出；
+       断网、超时、限流、500 等故障都保留本机数据和未上传修改，等下次再试。 */
+    if (e && (e.status === 400 || e.status === 401)) signOut(true);
+    else {
       signedIn = !!session; refreshDot(); refreshAuthDot();
-    } else signOut(true);
+      syncFailed("暂时连不上 · 数据在本机", true);
+    }
   }
 }
 document.addEventListener("visibilitychange", () => {
