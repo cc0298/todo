@@ -79,20 +79,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         background: #fff; border-radius: 6px;
         box-shadow: 0 6px 24px rgba(20,30,80,.24);
         animation: pin .14s cubic-bezier(.2,.8,.2,1); }
-.m-label { padding: 6px 12px 4px; font-size: 11px; letter-spacing: 1.5px; color: #a3abc0; }
 .m-div { height: 1px; background: #eef0f5; margin: 6px 8px; }
 .menu button { display: flex; align-items: center; gap: 11px; width: 100%; height: 38px;
                padding: 0 12px; border-radius: 4px; font-size: 13.5px; color: var(--text);
                text-align: left; transition: background .14s; }
 .menu button:hover { background: #f2f4f9; }
-.menu button svg { width: 16px; height: 16px; color: #8d97ad; stroke-width: 1.6; }
-.menu .m-sync { background: #f5f7fc; margin: 2px 0 0; height: auto; min-height: 44px; padding-top: 8px; padding-bottom: 8px; align-items: flex-start; }
-.menu .m-sync .led { margin-top: 7px; }
-.menu .m-sync:hover { background: #edf1fa; }
-.m-sync span:last-child { font-size: 12.5px; line-height: 1.5; }
-.led { width: 6px; height: 6px; border-radius: 50%; background: #c3cadb; flex: none; }
-.led.on { background: #34c77b; }
-.led.err { background: #ef5b5b; }
+.menu button svg { width: 16px; height: 16px; color: #8d97ad; stroke-width: 1.6; flex: none; }
+/* 圆点占 16px 宽，和“导出备份”的图标一样宽，三行文字左右对齐 */
+.menu .led { width: 16px; height: 16px; flex: none; background: none; border-radius: 0;
+             display: grid; place-items: center; }
+.menu .led::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c3cadb; }
+.menu .led.on::before { background: #34c77b; }
+.menu .led.err::before, .menu .led.no::before { background: #ef5b5b; }
 
 /* ---------- 登录框 ---------- */
 .dlg { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
@@ -111,6 +109,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
+
+/* ---------- 二级页面：双击任务打开 ---------- */
+.detail-box { width: 360px; gap: 12px; }
+.dlg-box textarea { padding: 10px 12px; border-radius: 6px; background: #f2f4f9; font: inherit;
+                    font-size: 15px; line-height: 1.5; color: var(--text); resize: vertical; min-height: 76px;
+                    outline: none; border: 0; }
+.dlg-box textarea:focus { background: #e9edf8; }
+.dt-rows { display: flex; flex-direction: column; padding: 2px; }
+.dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 30px;
+          font-size: 13px; color: #8d97ad; }
+.dt-row b { font-weight: 500; color: var(--text); }
+.dlg-btns .grow { flex: 1; }
+.dlg-btns button.danger { color: #d94a4a; }
+.dlg-btns button.danger:hover { background: #fdecec; }
 
 /* ---------- 底部添加：半透明白 + 加号 ---------- */
 .add {
@@ -145,10 +157,9 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .chk svg { width: 11px; height: 11px; stroke: #fff; stroke-width: 2.4; opacity: 0; }
 .row.done .chk { background: var(--brand); border-color: var(--brand); }
 .row.done .chk svg { opacity: 1; }
-.row .txt { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0; cursor: text;
+.row .txt { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0;
             word-break: break-word; }
 .row.done .txt { color: var(--muted); text-decoration: line-through; }
-.row .edit { flex: 1; min-width: 0; font-size: 16px; padding: 12px 0; }
 .del { height: 32px; min-width: 30px; padding: 0 6px; border-radius: 4px; display: grid; place-items: center;
        color: var(--ink); flex: none; opacity: 0; transition: opacity .12s; }
 .row:hover .del { opacity: 1; }
@@ -156,8 +167,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .del svg { width: 15px; height: 15px; stroke-width: 1.4; }
 .del.arm { opacity: 1; background: #e5484d; color: #fff; font-size: 12px; font-weight: 600; }
 .del.arm:hover { background: #d1383d; }
-/* 每条待办右边的小日期：这条是什么时候加进来的 */
-.row .date { flex: none; font-size: 12px; color: var(--muted); opacity: .85; white-space: nowrap; }
 
 /* 任务空白区域可排序：手机长按，电脑按住直接拖 */
 .row { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; cursor: grab; }
@@ -226,11 +235,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   </form>
 
   <div class="menu hide" id="menu">
-    <div class="m-label">云端同步</div>
-    <button class="m-sync" id="btnSync"><span class="led" id="led"></span><span id="syncText">未登录</span></button>
-    <button id="btnLogout" class="hide">退出登录</button>
+    <button id="btnSync" aria-label="云端同步"><span class="led" id="led"></span><span class="m-t">云端同步</span></button>
+    <button id="btnLogout" aria-label="退出登录"><span class="led" id="ledAuth"></span><span class="m-t">退出登录</span></button>
     <div class="m-div"></div>
-    <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>导出备份</button>
+    <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span class="m-t">导出备份</span></button>
   </div>
 
   <div class="dlg hide" id="dlg">
@@ -244,6 +252,25 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <button type="submit" class="ok" id="dlgOk">登录</button>
       </div>
     </form>
+  </div>
+
+  <!-- 二级页面：双击任务才打开 -->
+  <div class="dlg hide" id="detail">
+    <div class="dlg-box detail-box">
+      <div class="dlg-title">待办详情</div>
+      <textarea id="dtText" rows="3" maxlength="300" placeholder="任务内容"></textarea>
+      <div class="dt-rows">
+        <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
+        <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
+        <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
+      </div>
+      <div class="dlg-btns">
+        <button type="button" class="danger" id="dtDelete">删除</button>
+        <span class="grow"></span>
+        <button type="button" id="dtToggle">标记完成</button>
+        <button type="button" class="ok" id="dtSave">保存</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -312,7 +339,7 @@ function setSession(j) {
     access_token: j.access_token, refresh_token: j.refresh_token,
     expires_at: Date.now() + (j.expires_in || 3600) * 1000, user: j.user
   };
-  saveSession(session); signedIn = true; refreshDot();
+  saveSession(session); signedIn = true; refreshDot(); refreshAuthDot();
   return session;
 }
 async function signIn(email, password) {
@@ -320,8 +347,8 @@ async function signIn(email, password) {
 }
 function signOut(silent) {
   session = null; signedIn = false; cloudAt = null; saveSession(null);
-  $("btnLogout").classList.add("hide");
-  setSync("", "点这里登录，登录后自动同步");
+  refreshAuthDot();
+  setSync("no", "点这里登录，登录后自动同步");
   if (!silent) toast("已退出登录");
 }
 /* 令牌快过期时自动续期，不用重新登录 */
@@ -433,12 +460,13 @@ async function syncFromCloud() {
     S = cloud; localSave(); dirty = false; render();
     rememberCloud(cloud); markSynced();
     setSync("on", "已同步到云端");
+    blinkDot();                                   /* 刚从云端拉了数据下来，绿点也闪一下 */
   } catch (e) { syncFailed("未同步 · 数据在本机", true); }
 }
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
 let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
 function setSync(state, text) {
-  $("led").className = "led " + state; $("syncText").textContent = text;
+  $("led").className = "led " + state; $("btnSync").title = text;
   if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
@@ -451,6 +479,11 @@ function refreshDot() {
   /* 齿轮旁的小圆点：有问题（没登录 / 断网 / 同步失败）常亮红点，一切正常常亮绿点 */
   const bad = !navigator.onLine || syncErr || (!signedIn && !session);
   $("btnMore").classList.toggle("warn", bad);
+  refreshAuthDot();
+}
+/* 菜单里“退出登录”前面的小圆点：登录着 = 绿，没登录 = 红 */
+function refreshAuthDot() {
+  $("ledAuth").className = "led " + (signedIn ? "on" : "err");
 }
 function syncFailed(msg, quiet) {
   setSync("err", msg);
@@ -489,8 +522,7 @@ async function pollCloud() {
   if (!signedIn || polling) return;
   if (document.visibilityState !== "visible") return;
   if (document.body.classList.contains("is-dragging")) return;      /* 正在拖动排序 */
-  const ae = document.activeElement;
-  if (ae && ae.className === "edit") return;                        /* 正在改任务文字 */
+  if (detailId !== null) return;                                   /* 二级页面开着：先别覆盖列表 */
   if (dirty || hasUnsent()) { retryUp(); return; }                  /* 本机有没传上去的改动，再试一次 */
   refreshDot();                                                   /* 每轮都把圆点摆对，网络状态变了马上反映 */
   polling = true;
@@ -508,6 +540,7 @@ async function pollCloud() {
     S = row.data; localSave(); render();
     rememberCloud(row.data);
     setSync("on", "已同步到云端");
+    blinkDot();                                   /* 别的设备刚改了东西：绿点也闪一下，让你看见 */
   } catch (e) { syncFailed("网络异常 · 数据在本机", true); }   /* 网络异常也亮红点，但不弹窗打扰 */
   finally { polling = false; }
 }
@@ -516,7 +549,7 @@ setInterval(pollCloud, POLL_MS);
 window.addEventListener("offline", () => { syncFailed("网络已断开 · 数据在本机", true); });
 window.addEventListener("online", () => {
   refreshDot();
-  if (!signedIn) { syncErr = false; setSync("", "点这里登录，登录后自动同步"); return; }
+  if (!signedIn) { syncErr = false; setSync("no", "点这里登录，登录后自动同步"); return; }
   pollCloud();
 });
 
@@ -544,9 +577,10 @@ function shown() {
 }
 
 /* ============ 渲染 ============ */
-function dateLabel(ts) {                       /* 这条待办是哪天加进来的 */
-  const d = new Date(ts || Date.now()), y = d.getFullYear();
-  return (y === new Date().getFullYear() ? "" : y + "年") + (d.getMonth() + 1) + "月" + d.getDate() + "日";
+function fullDate(ts) {                       /* 二级页面里用：连几点几分都写出来 */
+  if (!ts) return "—";
+  const d = new Date(ts), p = n => ("0" + n).slice(-2);
+  return d.getFullYear() + "年" + (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 function render() {
   document.querySelectorAll("#seg button").forEach(b => {
@@ -558,8 +592,7 @@ function render() {
   $("list").innerHTML = arr.map(t =>
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + t.id + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
-      '<span class="txt" data-act="edit">' + esc(t.text) + '</span>' +
-      '<span class="date" title="加入日期">' + dateLabel(t.createdAt) + '</span>' +
+      '<span class="txt">' + esc(t.text) + '</span>' +
       (t.done ?
         '<button class="del' + (armId === t.id ? " arm" : "") + '" data-act="del" title="删除" aria-label="删除">' +
           (armId === t.id ? '<span>删除?</span>' : '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>') +
@@ -633,12 +666,51 @@ function deleteTap(id) {
     armId = null; render();
   }, ARM_MS);
 }
-function edit(id, text) {
+/* ============ 二级页面：双击任务才打开（单击什么都不做，防误触） ============ */
+let detailId = null;
+function openDetail(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
-  text = text.trim();
-  if (text && text !== t.text) { t.text = text; scheduleSave(); }
+  detailId = id;
+  $("dtText").value = t.text;
+  $("dtCreated").textContent = fullDate(t.createdAt);
+  $("dtState").textContent = t.done ? "已完成" : "未完成";
+  $("dtDone").textContent = t.done ? fullDate(t.doneAt) : "—";
+  $("dtToggle").textContent = t.done ? "改回未完成" : "标记完成";
+  $("detail").classList.remove("hide");
+  setTimeout(() => { const a = $("dtText"); a.focus(); a.select(); }, 30);
+}
+function saveDetailText() {                    /* 把框里的文字存回这条待办 */
+  const t = S.tasks.find(x => x.id === detailId); if (!t) return null;
+  const v = $("dtText").value.trim();
+  if (v && v !== t.text) { t.text = v; scheduleSave(); }
+  return t;
+}
+function closeDetail(save) {
+  if (detailId === null) return;
+  if (save) saveDetailText();
+  detailId = null;
+  $("detail").classList.add("hide");
   render();
 }
+$("dtSave").onclick = () => closeDetail(true);
+$("dtToggle").onclick = () => {
+  const t = saveDetailText(); if (!t) return closeDetail(false);
+  t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
+  scheduleSave(); closeDetail(false);
+};
+$("dtDelete").onclick = () => {
+  const id = detailId; if (id === null) return;
+  detailId = null; $("detail").classList.add("hide");
+  const snap = S.tasks.slice();
+  S.tasks = S.tasks.filter(x => x.id !== id);
+  scheduleSave(); render();
+  toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
+};
+$("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeDetail(true); });
+$("dtText").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); closeDetail(true); }   /* 回车 = 保存 */
+  if (e.key === "Escape") { e.preventDefault(); closeDetail(false); }               /* Esc = 不保存 */
+});
 
 /* ============ 拖拽排序 ============
    无可见把手。电脑按住任务区域移动即拖；手机长按约 360ms 后移动。
@@ -859,21 +931,25 @@ $("list").onclick = (e) => {
   const a = act ? act.dataset.act : null;
   if (a === "toggle") return toggle(id);
   if (a === "del") return deleteTap(id);
-  if (a === "edit") {
-    const span = row.querySelector(".txt");
-    const inp = document.createElement("input");
-    inp.className = "edit"; inp.value = span.textContent; inp.maxLength = 300;
-    let closed = false;
-    const finish = (save) => { if (closed) return; closed = true; save ? edit(id, inp.value) : render(); };
-    inp.onkeydown = (ev) => {
-      if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
-      if (ev.key === "Escape") { ev.preventDefault(); inp.onblur = null; finish(false); }
-    };
-    inp.onblur = () => finish(true);
-    row.replaceChild(inp, span);
-    inp.focus(); inp.select();
-  }
+  /* 单击任务文字什么都不做：防止手一碰就进编辑 */
 };
+/* 双击任务行 = 打开二级页面（改文字、看日期、标记完成、删除都在里面） */
+$("list").ondblclick = (e) => {
+  if (suppressClick) return;
+  const row = e.target.closest(".row"); if (!row) return;
+  if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
+  openDetail(row.dataset.id);
+};
+/* 手机上有些浏览器双击不触发 dblclick，这里自己认一下：0.35 秒内同一条任务连点两下 */
+let tapId = null, tapAt = 0;
+$("list").addEventListener("touchend", (e) => {
+  if (dg || suppressClick) return;
+  const row = e.target.closest(".row"); if (!row) return;
+  if (e.target.closest("button")) return;
+  const id = row.dataset.id, now = Date.now();
+  if (tapId === id && now - tapAt < 350) { tapId = null; openDetail(id); }
+  else { tapId = id; tapAt = now; }
+});
 
 $("seg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
@@ -901,7 +977,10 @@ $("btnSync").onclick = () => {
   $("menu").classList.add("hide");
   if (!signedIn) openLogin();     /* 没登录时点这里登录；已登录就只是显示状态，不用点 */
 };
-$("btnLogout").onclick = () => { $("menu").classList.add("hide"); signOut(false); };
+$("btnLogout").onclick = () => {
+  $("menu").classList.add("hide");
+  if (signedIn) signOut(false); else openLogin();   /* 没登录时这行是红点，点它也能去登录 */
+};
 
 /* ============ 登录框 ============ */
 function openLogin() {
@@ -919,7 +998,6 @@ $("dlgForm").onsubmit = async (e) => {
   $("dlgOk").disabled = true; $("dlgMsg").textContent = "正在登录…";
   try {
     await signIn(email, pass);
-    $("btnLogout").classList.remove("hide");
     closeLogin();
     await syncFromCloud();
     toast("登录成功");
@@ -941,10 +1019,10 @@ async function initAuth() {
   render();
   session = loadSession();
   refreshDot();                                   /* 开页先把圆点摆对：断网就是红的 */
-  if (!session) { setSync("", "点这里登录，登录后自动同步"); return; }
+  refreshAuthDot();
+  if (!session) { setSync("no", "点这里登录，登录后自动同步"); return; }
   try {
     await keepFresh();
-    $("btnLogout").classList.remove("hide");
     await syncFromCloud();
   } catch (e) { signOut(true); }
 }
