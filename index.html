@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="30">
+<meta name="app-ver" content="31">
 <title>我的待办</title>
 <style>
 :root {
@@ -797,13 +797,16 @@ function remove(id) {
   if (armId !== id) return;              /* 先点叉出红色按钮，再点一下才删除 */
   if (needLogin()) return;               /* 没登录：不许删 */
   clearTimeout(armTimer); armId = null;
-  const snap = S.tasks.slice();
-  S.tasks = S.tasks.filter(x => x.id !== id);
+  const at = S.tasks.findIndex(x => x.id === id);      /* 记下它原来排在第几位 */
+  const one = at >= 0 ? S.tasks[at] : null;            /* 只留这一条，不留整个列表的快照 */
+  if (at >= 0) S.tasks.splice(at, 1);
   tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
   scheduleSave(id, ["deleted"]); render();
   toast("已删除", () => {
     if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
-    S.tasks = snap; delete tomb[id]; scheduleSave(id, ["deleted"]); render();
+    if (!one || S.tasks.some(x => x.id === id)) return;   /* 这 2 秒里它已经被放回来了：别重复加 */
+    S.tasks.splice(Math.min(at, S.tasks.length), 0, one);  /* 只把这一条放回原位，别的一条都不动 */
+    delete tomb[id]; scheduleSave(id, ["deleted"]); render();
   }, 2000);                                       /* 撤销按钮只留 2 秒 */
 }
 /* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
