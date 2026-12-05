@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="35">
+<meta name="app-ver" content="36">
 <title>我的待办</title>
 <style>
 :root {
@@ -407,6 +407,8 @@ function signOut(silent) {
   clearTimeout(saveTimer); clearTimeout(dtTimer);
   armId = null; clearTimeout(armTimer);
   if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
+  binSeq++;                                          /* 正在进行的读取作废：退出登录后不许它再往框里写东西 */
+  binTrunc = false;
   binRows = []; clearTimeout(binArmTimer); binArm = false; binArmTimer = null;   /* 最近删除也不留 */
   if (!$("bin").classList.contains("hide")) {
     $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
@@ -459,12 +461,13 @@ async function api(path, opts) {
    脏标记也留着下一轮传 —— 不然同步那一下子的工夫，你刚写的字会被云端的旧内容盖掉。 */
 function applyRow(r, force) {
   const b = base[r.id];
-  if (b !== undefined && r.rev <= b) return false;          /* 这个版本我已经看过了 */
+  if (b !== undefined && r.rev <= b && !r.deleted) return false;   /* 这个版本我已经看过了；云端说"删了"的例外：那必须照办 */
   if (r.deleted) {                                          /* 云端说这条删了 */
     const i = S.tasks.findIndex(x => x.id === r.id);
+    const fresh = i >= 0 || !tomb[r.id] || base[r.id] !== r.rev || !!dirty[r.id];   /* 本机是不是还没照办 */
     if (i >= 0) S.tasks.splice(i, 1);
     tomb[r.id] = 1; base[r.id] = r.rev; delete dirty[r.id];
-    return true;
+    return fresh;                                           /* 早就照办过了的不算"有变化"，免得每次同步都白闪一下灯 */
   }
   const t = S.tasks.find(x => x.id === r.id);
   const next = {
@@ -508,8 +511,26 @@ async function insertRow(t) {
     body: JSON.stringify(rowBody(t))
   });
 }
+/* 同一时间只允许一个"上传"在跑：打开最近删除时也会直接调它，两边撞在一起会重复传、还可能互相踩记号 */
+let pushing = false;
 async function pushDirty() {
+  const t0 = Date.now();
+  while (pushing && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 20));
+  if (pushing) return { took: 0, sent: 0, gone: 0 };    /* 等太久了（多半是网特别慢）：这轮先不传，记号都还在，下一轮接着传 */
+  pushing = true;
+  try { return await pushDirtyOnce(); }
+  finally { pushing = false; }
+}
+async function pushDirtyOnce() {
   const ids = Object.keys(dirty);
+  /* 记下这一轮开始时每条"改到第几号了"。
+     传的过程中你要是又动了这条（改内容、删掉），传完就不清它的记号、留到下一轮重传；
+     要是你把它删了，云端那条立刻补标"已删" —— 绝不会留下一条"云端以为还在"的孤儿。 */
+  const stamp = {};
+  for (const id of ids) stamp[id] = (dirty[id] && dirty[id]._t) || 0;
+  const moved = id => !!dirty[id] && (dirty[id]._t || 0) !== stamp[id];
+  const clearSent = id => { if (!moved(id)) delete dirty[id]; };
+  const killed = id => !S.tasks.some(x => x.id === id) || !!tomb[id];
   let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
   let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
   let goneN = 0;                                  /* 云端亲口确认"已经彻底没有了"、本机也跟着去掉的条数 */
@@ -539,27 +560,29 @@ async function pushDirty() {
       if (Object.keys(body).length) {
         const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
                                     body: JSON.stringify(body) });
-        if (rows && rows.length) { base[id] = rows[0].rev; delete dirty[id]; }
+        if (killed(id)) { dels.push(id); continue; }      /* 传的过程中你把它删了：云端那条立刻补标已删 */
+        if (rows && rows.length) { base[id] = rows[0].rev; clearSent(id); }
         else {
           /* 云端没接住（没回显这一行）。以前这里的做法是"重新插一行" —— 结果别的设备清空了最近删除以后，
              这里会把早就删掉的老条目原样插回云端（"鬼影复活"）。现在改成：单独再读一次，以读到的为准。
              读到还在 → 云端说了算；读到没有 → 才认定它真的被彻底删了，本机这条也去掉。 */
           const row = await fetchRow(id);
           if (row) {
-            applyRow(row, true);                  /* 云端这一行说了算（多半刚才那次其实传成了，只是没回显）。（版本没变就留着记号，下一轮重传） */
-          } else {
-            delete dirty[id];
+            if (!moved(id)) applyRow(row, true);   /* 期间你又改过这条：以本机为准，记号留着下一轮重传 */
+          } else if (!moved(id)) {
+            clearSent(id);
             if (dropLocalGone(id)) goneN++;
           }
         }
         sent++;
-      } else delete dirty[id];
+      } else clearSent(id);
     } else {
       /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
       const rows = await insertRow(t);
+      if (killed(id)) { dels.push(id); continue; }        /* 刚插进云端你就把它删了：立刻补标已删，绝不留孤儿 */
       if (rows && rows.length) { base[id] = rows[0].rev; sent++; }
-      else { took++; const row = await fetchRow(id); if (row) applyRow(row, true); }
-      delete dirty[id];
+      else { took++; const row = await fetchRow(id); if (row && !moved(id)) applyRow(row, true); }
+      clearSent(id);
     }
   }
   /* 删除：一批一起传（50 条一个请求）。删了就是删了，别的设备改过它也不复活。
@@ -572,13 +595,14 @@ async function pushDirty() {
     const got = {};
     for (const r of rows || []) got[r.id] = r;
     for (const id of part) {
-      if (got[id]) { base[id] = got[id].rev; delete dirty[id]; sent++; continue; }
+      if (got[id]) { base[id] = got[id].rev; clearSent(id); sent++; continue; }
       /* 云端没回显这一行：多半是它已经被彻底删掉了（别的设备清空了最近删除）。
          单独再读一次确认（保险 ①）：真没有了 → "我删过了"的记号也用不上了，顺手清掉；
          还在（只是这次没传成）→ 记号留着，下一轮接着传。 */
       const row = await fetchRow(id);
-      if (!row) { delete dirty[id]; delete base[id]; delete tomb[id]; gone[id] = 1; }
-      else if (row.rev > (base[id] || 0)) base[id] = row.rev;
+      if (!row) {
+        if (!S.tasks.some(x => x.id === id)) { delete dirty[id]; delete base[id]; delete tomb[id]; gone[id] = 1; }
+      } else if (row.rev > (base[id] || 0)) base[id] = row.rev;
     }
   }
   saveMaps();
@@ -621,7 +645,7 @@ async function pullChanges() {
 }
 
 /* ---------- 一次完整的同步：先传本机改的，再拿云端变的；到点了再跟云端对一次账 ----------
-   recon：false = 到点才对账（登录后、每 1 小时）；"stale" = 云端条数变少了，最快 3 秒就对一次 */
+   recon：false = 到点才对账（登录后、每 1 小时）；"stale" = 云端条数跟本机对不上了，最快 3 秒就对一次 */
 async function syncNow(recon) {
   if (!signedIn) return;
   if (syncing) { syncAgain = true; return; }
@@ -663,7 +687,8 @@ async function syncNow(recon) {
    为什么要它：软删除（点叉删）在云端留着"已删"记号，所有设备都看得见；
    但"清空最近删除 / 30 天自动清"是把那一行彻底删掉 —— 别的设备永远收不到通知，
    于是别的设备上还留着那条"鬼影"，一碰就出事。对账就是专门补这个窟窿的。
-   只读云端、只动本机，绝不往云端写任何东西。 */
+   只读云端、只动本机；唯一的例外：发现"本机明明删过、云端却没标已删"（上传途中删除漏掉的），
+   才把删除补传上去 —— 不补的话那条会一直在云端"活着"，别的设备一打开就冒出来。 */
 const RECON_KEY = "todo.recon";                   /* 上次对账是什么时候 */
 const RECON_MS = 3600 * 1000;                     /* 平时：每 1 小时对一次（登录后必定先对一次） */
 const RECON_SOON = 3 * 1000;                      /* 云端条数变少了：最快 3 秒对一次 */
@@ -746,13 +771,22 @@ async function reconcile() {
         continue;
       }
       if (dirty[t.id]) continue;
-      if (base[t.id] === c.rev && !tomb[t.id]) continue;      /* 版本号对得上：两边一致，不用动 */
+      if (base[t.id] === c.rev && !tomb[t.id] && !c.deleted) continue;   /* 版本号对得上、也没被删：两边一致，不用动 */
       want.push(t.id);
     }
     for (const id in cloud) {
       if (localIds.has(id) || dirty[id]) continue;
-      if (tomb[id] && base[id] === cloud[id].rev && cloud[id].deleted) continue;   /* 本机删的、云端也标了已删：一致 */
-      want.push(id);                               /* 云端活着、本机列表里却没有的：补回来 */
+      const c = cloud[id];
+      if (tomb[id] && base[id] !== undefined) {        /* 本机删过这条 */
+        if (base[id] === c.rev) {
+          if (c.deleted) continue;                     /* 云端也标了已删：一致 */
+          scheduleSave(id, ["deleted"]);               /* 云端漏标已删（上传途中删除的那种）：把删除补传上去，别的设备就不会再冒出它 */
+          continue;
+        }
+        want.push(id);                                 /* 云端那边又动过它：版本对不上，以云端为准 */
+        continue;
+      }
+      want.push(id);                                   /* 云端活着、本机列表里却没有的：补回来 */
     }
     if (list.complete) {                           /* 名单里已经没有的记号 = 那一行被彻底删了：记号清掉 */
       for (const id in tomb) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete tomb[id]; delete base[id]; cleaned++; }
@@ -801,7 +835,8 @@ function firstRun() {
   saveMaps();
 }
 
-/* 本机改动后调用：记下"哪几条、哪几个字段改了"，0.4 秒没新改动就传上去 */
+/* 本机改动后调用：记下"哪几条、哪几个字段改了"，0.2 秒没新改动就传上去 */
+let dirtySeq = 0;                                   /* 每改一次 +1：上传时靠它认出"传的过程中你又改了这条" */
 function scheduleSave(ids, fields) {
   if (!signedIn) return;                            /* 没登录：一律不许改，本机什么都不写 */
   localSave();
@@ -809,6 +844,7 @@ function scheduleSave(ids, fields) {
     if (!id) return;
     const d = dirty[id] || (dirty[id] = {});
     (fields || ALL_FIELDS).forEach(f => { d[f] = 1; });
+    d._t = ++dirtySeq;                              /* 用计数器不用时间：同一毫秒里连改两次也分得清 */
   });
   saveMaps();
   clearTimeout(saveTimer);
@@ -894,9 +930,10 @@ async function syncTick() {
     /* 云端最大的版本号"倒退了" = 那一行被彻底删掉了（清空最近删除）。把"我看到第几版"也跟着调低，
        不然每 2 秒都误以为云端又变了、白白同步一遍。往低调是安全的：新改动来的版本号一定更大。 */
     if (revSeen !== null && h.maxRev < revSeen) revSeen = h.maxRev;
-    /* 云端总行数比本机知道的还少 = 有行被彻底删掉了（别的设备清空了最近删除 / 30 天自动清）。
-       软删除不会让总数变少（行还在），所以"变少"只会是彻底删除。 */
-    const stale = h.cnt !== null && h.cnt < Object.keys(base).length;
+    /* 云端总行数和本机知道的对不上：
+       · 变少 = 有行被彻底删掉了（别的设备清空了最近删除 / 30 天自动清）—— 软删除不会让总数变少（行还在）；
+       · 变多 = 本机漏了行（比如上次拉取的窗口太窄没拉到）—— 立刻对账补上，不用等 1 小时。 */
+    const stale = h.cnt !== null && h.cnt !== Object.keys(base).length;
     if (h.cnt !== null) cntSeen = h.cnt;
     saveMaps();
     idleTicks = (changed || stale) ? 0 : idleTicks + 1;
@@ -1427,10 +1464,13 @@ function binTime(iso) {                  /* 云端记的"最后修改时间" = �
   const d = new Date(t), p = n => ("0" + n).slice(-2);
   return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
+const BIN_MAX_PAGES = 400;                         /* 最多读 400 页 × 500 条 = 20 万条 */
+let binTrunc = false;                              /* 超过上限没读全：标题上要说一声，不悄悄少给 */
 async function loadBin() {
-  /* 一页一页全读回来，不设上限：不管最近删除里攒了多少，点进去看到的就是全的 */
+  /* 一页一页全读回来：不管最近删除里攒了多少，点进去看到的就是全的 */
   const rows = []; let lastId = "";
-  for (let page = 0; page < 40; page++) {
+  binTrunc = false;
+  for (let page = 0; page < BIN_MAX_PAGES; page++) {
     let q = TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id + "&deleted=eq.true&order=id.asc&limit=500";
     if (lastId) q += "&id=gt." + encodeURIComponent(lastId);
     const r = await api(q);
@@ -1438,13 +1478,14 @@ async function loadBin() {
     for (const x of r) rows.push(x);
     if (r.length < 500) break;
     lastId = r[r.length - 1].id;
+    if (page === BIN_MAX_PAGES - 1) binTrunc = true;
   }
   rows.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));   /* 最近删的排最上面 */
   binRows = rows;
 }
 function renderBin() {
   const box = $("binList"); box.innerHTML = "";
-  $("binTitle").textContent = "最近删除（" + binRows.length + " 条）";
+  $("binTitle").textContent = "最近删除（" + binRows.length + " 条" + (binTrunc ? "，太多了没读全" : "") + "）";
   const eb = $("binEmpty");
   eb.disabled = !binRows.length;
   if (!binArm) { eb.textContent = "清空最近删除"; eb.classList.remove("arm"); }
@@ -1477,7 +1518,7 @@ async function openBin() {
   $("binMsg").textContent = "正在读取…";
   $("binMsg").onclick = null; $("binMsg").style.cursor = "";
   $("binList").innerHTML = ""; $("binTitle").textContent = "最近删除";
-  binRows = [];                                   /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
+  binRows = []; binTrunc = false;                 /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
   renderBin();
   try {
     /* 先把本机删掉、还没传上去的全部传完 —— 不然云端只有一部分，最近删除就会少几条 */
@@ -1502,7 +1543,7 @@ async function openBin() {
 function closeBin() {
   $("bin").classList.add("hide");
   binDisarm();
-  binRows = [];                               /* 关掉就不留数据 */
+  binRows = []; binTrunc = false;             /* 关掉就不留数据 */
   $("binList").innerHTML = ""; $("binMsg").textContent = "";
 }
 async function restoreRow(id) {
