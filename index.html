@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="23">
+<meta name="app-ver" content="24">
 <title>我的待办</title>
 <style>
 :root {
@@ -315,6 +315,9 @@ const MIG_KEY   = "todo.migrated";  /* 从老版本升上来时做过一次"全�
 let dirty = {}, base = {}, tomb = {};
 let revSeen = null, cntSeen = null;
 let syncing = false, syncAgain = false;
+/* 每次退出登录 +1。同步到一半如果登录状态变了，这次同步就地作废，
+   结果一律不往本机写 —— 不然退出后还会把数据"补"回来，看着像没清空。 */
+let authGen = 0;
 
 function readMap(key) {
   try {
@@ -367,20 +370,20 @@ async function signIn(email, password) {
   return setSession(await authPost("token?grant_type=password", { email, password }));
 }
 function signOut(silent) {
+  authGen++;                                       /* 正在进行的同步全部作废 */
   session = null; signedIn = false; saveSession(null);
   /* 没登录 = 这台设备上什么都不留：待办全部清空，下次登录原样从云端拿回来。
-     （不管是你自己点的退出，还是登录过期被踢，都一样清空。）
-     唯一例外：还有没传上去的改动（比如断网时刚加的）——那种先留着，登录后补上去，绝不丢。 */
-  const keep = hasUnsent();
-  if (!keep) {
-    if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
-    S = { v: 3, tasks: [] };
-    localSave(); clearMaps();
-    render();
-  }
+     不管有没有没传上去的改动，一律清空、也不提示 —— 本机的不算数，一切以云端为准。
+     （自己点的退出、登录过期被踢，都一样。） */
+  clearTimeout(saveTimer); clearTimeout(dtTimer);
+  armId = null; clearTimeout(armTimer);
+  if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
+  S = { v: 3, tasks: [] };
+  localSave(); clearMaps();
+  render();
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (!silent) toast(keep ? "已退出登录（本机还有没传上去的改动，先留着）" : "已退出登录，本机待办已清空");
+  if (!silent) toast("已退出登录，本机待办已清空");
 }
 /* 令牌快过期时自动续期，不用重新登录 */
 async function keepFresh() {
@@ -390,15 +393,18 @@ async function keepFresh() {
 }
 async function api(path, opts) {
   const s = await keepFresh(); if (!s) throw new Error("未登录");
+  const gen = authGen;                            /* 这次请求属于哪次登录 */
   const o = Object.assign({ method: "GET" }, opts || {});
   o.headers = Object.assign({
     apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token,
     "Content-Type": "application/json"
   }, (opts && opts.headers) || {});
   const r = await fetch(SUPABASE_URL + "/rest/v1/" + path, o);
+  if (gen !== authGen) throw new Error("已退出登录");   /* 中途退出登录了：结果作废 */
   if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
   if (!r.ok) throw new Error("请求失败 " + r.status);
   const txt = await r.text();
+  if (gen !== authGen) throw new Error("已退出登录");
   if (!txt) return null;                        /* 204 或空响应体都算成功 */
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
@@ -532,11 +538,14 @@ async function syncNow() {
   if (!signedIn) return;
   if (syncing) { syncAgain = true; return; }
   syncing = true;
+  const gen = authGen;                            /* 这次同步属于哪次登录 */
   try {
     firstRun();
     const res = await pushDirty();
+    if (gen !== authGen) return;                  /* 中途退出登录了：别再往本机写 */
     const took = res.took, sent = res.sent;
     const got = await pullChanges();
+    if (gen !== authGen) return;
     if (got || sent || took) {
       localSave();
       if (!document.body.classList.contains("is-dragging")) render();
@@ -544,7 +553,10 @@ async function syncNow() {
     }
     setSync("on", "已同步到云端");
     if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
-  } catch (e) { syncFailed("未同步 · 数据在本机", true); }
+  } catch (e) {
+    if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
+    syncFailed("未同步 · 数据在本机", true);
+  }
   finally {
     syncing = false;
     if (syncAgain) { syncAgain = false; setTimeout(syncNow, 60); }
@@ -564,6 +576,7 @@ function firstRun() {
 
 /* 本机改动后调用：记下"哪几条、哪几个字段改了"，0.4 秒没新改动就传上去 */
 function scheduleSave(ids, fields) {
+  if (!signedIn) return;                            /* 没登录：一律不许改，本机什么都不写 */
   localSave();
   (Array.isArray(ids) ? ids : [ids]).forEach(id => {
     if (!id) return;
@@ -571,7 +584,6 @@ function scheduleSave(ids, fields) {
     (fields || ALL_FIELDS).forEach(f => { d[f] = 1; });
   });
   saveMaps();
-  if (!signedIn) return;                            /* 没登录：先记着，登录后补传 */
   clearTimeout(saveTimer);
   saveTimer = setTimeout(syncNow, 400);
 }
@@ -743,11 +755,13 @@ function layoutRules() {
 /* ============ 操作 ============ */
 function addTask(text) {
   text = text.trim(); if (!text) return false;
+  if (needLogin()) return false;                    /* 没登录：不许加 */
   const id = uid();
   S.tasks.unshift({ id: id, text, done: false, long: ui.view === "long", createdAt: Date.now(), doneAt: null, order: 0 });
   scheduleSave(id); render(); return true;
 }
 function toggle(id) {
+  if (needLogin()) return;                          /* 没登录：不许勾 */
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
   scheduleSave(id, ["done", "done_at"]); render();
@@ -755,16 +769,21 @@ function toggle(id) {
 let armId = null, armTimer = null;
 function remove(id) {
   if (armId !== id) return;              /* 先点叉出红色按钮，再点一下才删除 */
+  if (needLogin()) return;               /* 没登录：不许删 */
   clearTimeout(armTimer); armId = null;
   const snap = S.tasks.slice();
   S.tasks = S.tasks.filter(x => x.id !== id);
   tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
   scheduleSave(id, ["deleted"]); render();
-  toast("已删除", () => { S.tasks = snap; delete tomb[id]; scheduleSave(id, ["deleted"]); render(); });
+  toast("已删除", () => {
+    if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
+    S.tasks = snap; delete tomb[id]; scheduleSave(id, ["deleted"]); render();
+  });
 }
 /* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
 const ARM_MS = 500;
 function deleteTap(id) {
+  if (needLogin()) return;               /* 没登录：不许删 */
   if (armId === id) return remove(id);
   armId = id; render();
   clearTimeout(armTimer);
@@ -784,6 +803,7 @@ function sizeDetailText() {                 /* 文字框跟着字数长高，像
   ta.style.height = ta.scrollHeight + "px";
 }
 function openDetail(id) {
+  if (needLogin()) return;                     /* 没登录：二级页面也不让开（里面能改文字） */
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   detailId = id; detailAt = Date.now();
   $("dtText").value = t.text;
@@ -803,6 +823,7 @@ function unlockDetailText() {
   const ta = $("dtText"); ta.readOnly = false; ta.focus();
 }
 function saveDetailText() {                    /* 把框里的文字存回这条待办 */
+  if (!signedIn) return null;                 /* 没登录：不许改 */
   const t = S.tasks.find(x => x.id === detailId); if (!t) return null;
   const v = $("dtText").value.trim();
   if (v && v !== t.text) { t.text = v; scheduleSave(detailId, ["text"]); }
@@ -849,6 +870,7 @@ function cancelPress() {
   clearTimeout(press.timer); press = null;
 }
 function beginPress(row, id, x, y, kind) {
+  if (!signedIn) return;                       /* 没登录：不许拖动排序 */
   if (document.body.classList.contains("is-dragging")) return;
   cancelPress();
   press = { row, id, startX: x, startY: y, lastY: y, kind, timer: 0 };
@@ -859,7 +881,7 @@ function beginPress(row, id, x, y, kind) {
 function startDrag(p) {
   clearTimeout(p.timer);
   if (press === p) press = null;
-  if (dg || !p.row.isConnected) return;
+  if (!signedIn || dg || !p.row.isConnected) return;   /* 没登录：不许拖动排序 */
   armId = null;
   clearTimeout(armTimer);
   const row = p.row, r = row.getBoundingClientRect();
@@ -1059,8 +1081,9 @@ function endDrag() {
 }
 
 /* ============ 事件 ============ */
-/* 没登录不许加任务：点输入框、点加号、按回车，都直接弹登录框。
-   断网没关系——登录状态存在本机，断网时照样算"已登录"，可以正常加。 */
+/* 没登录 = 整页只读：点输入框、点加号、勾选、删除、拖动、点开二级页面改文字，
+   统统不许动，直接弹登录框。断网没关系——登录状态存在本机，
+   断网时照样算"已登录"，可以正常用。 */
 function needLogin(e) {
   if (signedIn) return false;
   if (e) e.preventDefault();
