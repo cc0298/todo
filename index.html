@@ -333,39 +333,51 @@ async function api(path, opts) {
   if (!txt) return null;                        /* 204 或空响应体都算成功 */
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
-async function cloudLoad() {                    /* 返回 { data, at }；云端还没数据时返回 null */
+async function cloudLoad() {                    /* 返回 { data, at, raw }；云端还没数据时返回 null */
   const rows = await api(TABLE + "?select=data,updated_at&user_id=eq." + session.user.id + "&limit=1");
   if (!rows || !rows.length) return null;
-  return { data: normalize(rows[0].data || {}), at: new Date(rows[0].updated_at).getTime() };
+  return { data: normalize(rows[0].data || {}), at: new Date(rows[0].updated_at).getTime(), raw: rows[0].updated_at };
 }
-async function cloudSave(merged) {
+let casOk = true;                               /* "条件写"能不能用；万一服务端不支持就退回普通写 */
+async function cloudSave() {
   if (!signedIn || saving) return;
   saving = true; if (!syncErr) setSync("off", "正在同步到云端…");
   try {
-    if (!merged) {
-      /* 上传前先看一眼云端：别人刚加的先并进来，绝不把别的设备的待办盖掉 */
-      try { const row = await cloudLoad(); if (row) { cloudAt = row.at; absorb(row.data); } }
-      catch (e) { /* 读不到就按本机原样传 */ }
-    }
-    for (let i = 0; i < 2; i++) {
-      try {
-        const stamp = new Date().toISOString();
-        await api(TABLE + "?on_conflict=user_id", {
-          method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: stamp })
+    for (let i = 0; i < 5; i++) {
+      /* 1) 先读云端，把别的设备刚加的并进来。读不到就不写，本机数据先留着，下次再试 */
+      const row = await cloudLoad();
+      if (row) { cloudAt = row.at; absorb(row.data); }
+      const stamp = new Date().toISOString();
+      /* 2) 条件写：只有云端还是我刚读到的那个版本才写。
+            别的设备抢先写了（返回空）就重读重试，绝不把别人的待办盖掉 */
+      if (row && casOk) {
+        const done = await api(TABLE + "?user_id=eq." + session.user.id + "&updated_at=eq." + encodeURIComponent(row.raw), {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ data: S, updated_at: stamp })
         });
-        cloudAt = new Date(stamp).getTime();
-        dirty = false; clearDirty(); rememberCloud(S);
-        setSync("on", "已同步到云端");
-        return;
-      } catch (e) {
-        if (i === 1 || !signedIn) throw e;           /* 网络抖动时自动重试一次 */
-        await new Promise(r => setTimeout(r, 1500));
+        if (done && done.length) { savedOk(stamp); return; }
+        const again = await cloudLoad();
+        if (again && again.raw !== row.raw) continue;   /* 别人抢先了 → 重读再写 */
+        casOk = false;                                  /* 云端没变却写不进去 → 退回普通写 */
       }
+      /* 普通写：云端还没数据，或条件写不可用 */
+      await api(TABLE + "?on_conflict=user_id", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: stamp })
+      });
+      savedOk(stamp); return;
     }
+    throw new Error("云端一直有人在写，稍后再试");
   } catch (e) { syncFailed("未同步 · 数据在本机"); }
   finally { saving = false; }
+}
+function savedOk(stamp) {
+  cloudAt = new Date(stamp).getTime();
+  dirty = false; clearDirty(); rememberCloud(S);
+  try { localStorage.setItem("todo.cas", casOk ? "1" : "0"); } catch (e) {}
+  setSync("on", "已同步到云端");
 }
 function scheduleSave() {
   localSave(); setDirty(); dirty = true;
@@ -378,14 +390,14 @@ async function syncFromCloud(tip) {
   setSync("off", "正在读取云端…");
   try {
     const row = await cloudLoad();
-    if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(true); markSynced(); return; }
+    if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
     const cloud = row.data; cloudAt = row.at;
     if (hasUnsent()) {
       /* 本机有没传上去的改动：绝不能让云端把它盖掉。
          只把"云端新加、这台设备还没见过"的待办补进来，本机删掉的不复活。 */
       absorb(cloud);
       setSync("off", "正在上传到云端…");
-      await cloudSave(true); markSynced();
+      await cloudSave(); markSynced();
       if (tip) toast("已把没传上去的改动补传");
       return;
     }
@@ -397,7 +409,7 @@ async function syncFromCloud(tip) {
         S = normalize({ tasks: cloud.tasks.concat(extra) });
         localSave(); render();
         setSync("off", "正在上传到云端…");
-        await cloudSave(true); markSynced();
+        await cloudSave(); markSynced();
         if (tip) toast("已把本机和云端的待办合并");
         return;
       }
@@ -447,14 +459,12 @@ function absorb(cloud) {
   if (!document.body.classList.contains("is-dragging")) render();   /* 正在拖动排序就先不重画 */
   return true;
 }
-/* 本机有没传上去的改动时：先看云端有没有别人新加的，补进来再整体上传 */
+/* 本机有没传上去的改动时：读云端、合并、再传（cloudSave 里都做了） */
 async function retryUp() {
   if (saving || polling) return;
   polling = true;
-  try { const row = await cloudLoad(); if (row) absorb(row.data); }
-  catch (e) { /* 读不到就按本机原样传 */ }
+  try { await cloudSave(); }
   finally { polling = false; }
-  await cloudSave(true);
 }
 async function cloudStamp() {
   const rows = await api(TABLE + "?select=updated_at&user_id=eq." + session.user.id + "&limit=1");
