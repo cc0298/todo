@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="12">
+<meta name="app-ver" content="13">
 <title>我的待办</title>
 <style>
 :root {
@@ -262,11 +262,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
-      <div class="dlg-btns">
-        <button type="button" class="ok" id="dtToggle">标记完成</button>
-        <span class="grow"></span>
-        <button type="button" class="ok" id="dtSave">保存</button>
-      </div>
     </div>
   </div>
 </div>
@@ -523,6 +518,12 @@ function refreshDot() {
 function refreshAuthDot() {
   $("ledAuth").className = "led " + (signedIn ? "on" : "err");
   $("authText").textContent = signedIn ? "退出登录" : "登录账号";
+  /* 没登录时输入框锁上（点了不会弹键盘），一点就弹登录框 */
+  const inp = $("input");
+  if (inp) {
+    if (signedIn) inp.removeAttribute("readonly"); else inp.setAttribute("readonly", "readonly");
+    inp.placeholder = !signedIn ? "登录后才能添加任务" : (ui.view === "long" ? "添加长期任务" : "添加任务");
+  }
 }
 function syncFailed(msg, quiet) {
   setSync("err", msg);
@@ -671,7 +672,7 @@ function render() {
         '</button>' : "") +
     '</div>').join("");
 
-  $("input").placeholder = ui.view === "long" ? "添加长期任务" : "添加任务";
+  $("input").placeholder = !signedIn ? "登录后才能添加任务" : (ui.view === "long" ? "添加长期任务" : "添加任务");
   layoutRules();
 }
 
@@ -739,7 +740,7 @@ function deleteTap(id) {
   }, ARM_MS);
 }
 /* ============ 二级页面：双击任务才打开（单击什么都不做，防误触） ============ */
-let detailId = null;
+let detailId = null, dtTimer = null;
 function openDetail(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   detailId = id;
@@ -747,7 +748,6 @@ function openDetail(id) {
   $("dtCreated").textContent = fullDate(t.createdAt);
   $("dtState").textContent = t.done ? "已完成" : "未完成";
   $("dtDone").textContent = t.done ? fullDate(t.doneAt) : "—";
-  $("dtToggle").textContent = t.done ? "改回未完成" : "标记完成";
   $("detail").classList.remove("hide");
   /* 不自动选中文字、不自动跳进输入框：想改哪儿自己点哪儿，免得一打字整段没了 */
 }
@@ -757,23 +757,19 @@ function saveDetailText() {                    /* 把框里的文字存回这条
   if (v && v !== t.text) { t.text = v; scheduleSave(); }
   return t;
 }
-function closeDetail(save) {
+function closeDetail() {
   if (detailId === null) return;
-  if (save) saveDetailText();
+  clearTimeout(dtTimer); saveDetailText();     /* 关之前把最后几个字也存上 */
   detailId = null;
   $("detail").classList.add("hide");
   render();
 }
-$("dtSave").onclick = () => closeDetail(true);
-$("dtToggle").onclick = () => {
-  const t = saveDetailText(); if (!t) return closeDetail(false);
-  t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
-  scheduleSave(); closeDetail(false);
-};
-$("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeDetail(true); });
+/* 文字一改就自动存，不用点保存；点面板外面的空白处或按回车关掉 */
+$("dtText").addEventListener("input", () => { clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500); });
+$("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeDetail(); });
 $("dtText").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); closeDetail(true); }   /* 回车 = 保存 */
-  if (e.key === "Escape") { e.preventDefault(); closeDetail(false); }               /* Esc = 不保存 */
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); closeDetail(); }   /* 回车 = 关掉 */
+  if (e.key === "Escape") { e.preventDefault(); closeDetail(); }               /* Esc = 关掉 */
 });
 
 /* ============ 拖拽排序 ============
@@ -980,12 +976,23 @@ function endDrag() {
 }
 
 /* ============ 事件 ============ */
+/* 没登录不许加任务：点输入框、点加号、按回车，都直接弹登录框。
+   断网没关系——登录状态存在本机，断网时照样算"已登录"，可以正常加。 */
+function needLogin(e) {
+  if (signedIn) return false;
+  if (e) e.preventDefault();
+  openLogin();
+  return true;
+}
 $("addForm").onsubmit = (e) => {
   e.preventDefault();
+  if (needLogin()) return;
   const inp = $("input");
   if (addTask(inp.value)) { inp.value = ""; }
   inp.focus();
 };
+$("input").addEventListener("focus", () => { if (needLogin()) $("input").blur(); });
+$("input").addEventListener("click", () => { needLogin(); });
 
 $("list").onclick = (e) => {
   if (suppressClick) { e.preventDefault(); return; }
@@ -995,16 +1002,21 @@ $("list").onclick = (e) => {
   const a = act ? act.dataset.act : null;
   if (a === "toggle") return toggle(id);
   if (a === "del") return deleteTap(id);
-  /* 单击任务文字什么都不做：防止手一碰就进编辑 */
+  /* 文字区：单击什么都不做（防止手一碰就进编辑）；
+     1 秒内连点两下 = 打开二级页面（有些手机浏览器不报双击、也不报触摸结束，这里兜底） */
+  const now = Date.now();
+  if (clkId === id && now - clkAt < 1000) { clkId = null; openDetail(id); }
+  else { clkId = id; clkAt = now; }
 };
-/* 双击任务行 = 打开二级页面（改文字、看日期、标记完成、删除都在里面） */
+let clkId = null, clkAt = 0;
+/* 双击任务行 = 打开二级页面（改文字、看日期） */
 $("list").ondblclick = (e) => {
   if (suppressClick) return;
   const row = e.target.closest(".row"); if (!row) return;
   if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
   openDetail(row.dataset.id);
 };
-/* 手机上双击不灵敏：改成认"两次按下"。同一条任务 0.6 秒内按下两次就算双击，
+/* 手机上双击不灵敏：改成认"两次按下"。同一条任务 0.9 秒内按下两次就算双击，
    不管每次按多久（原来按"两次抬起间隔 0.35 秒"算，按得慢一点就认不出来）。 */
 let tapId = null, tapAt = 0, tap2 = null;
 $("list").addEventListener("touchstart", (e) => {
@@ -1012,7 +1024,7 @@ $("list").addEventListener("touchstart", (e) => {
   const row = e.target.closest(".row"); if (!row) return;
   if (e.target.closest("button")) { tapId = null; tap2 = null; return; }
   const id = row.dataset.id, now = Date.now();
-  tap2 = (tapId === id && now - tapAt < 600) ? id : null;
+  tap2 = (tapId === id && now - tapAt < 900) ? id : null;
   tapId = id; tapAt = now;
 }, { passive: true });
 $("list").addEventListener("touchend", (e) => {
@@ -1097,7 +1109,7 @@ async function checkVersion() {
   if (dirty || hasUnsent() || saving) return;           /* 有改动还没传上去，先别动 */
   verChecking = true;
   try {
-    const r = await fetch(location.pathname, { cache: "no-store" });
+    const r = await fetch(location.pathname + "?_t=" + Date.now(), { cache: "no-store" });
     if (!r.ok) return;
     const m = (await r.text()).match(/name="app-ver" content="(\d+)"/);
     if (m && m[1] !== APP_VER) {
@@ -1163,7 +1175,13 @@ async function initAuth() {
   try {
     await keepFresh();
     await syncFromCloud();
-  } catch (e) { signOut(true); }
+  } catch (e) {
+    /* 断网打不开：先当"已登录"用着（照样能加任务），等网络回来再续期；
+       只有服务器明确说登录失效，才真的踢下线。 */
+    if (!navigator.onLine || e instanceof TypeError) {
+      signedIn = !!session; refreshDot(); refreshAuthDot();
+    } else signOut(true);
+  }
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || !signedIn) return;
