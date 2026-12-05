@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="20">
+<meta name="app-ver" content="21">
 <title>我的待办</title>
 <style>
 :root {
@@ -818,6 +818,9 @@ $("dtText").addEventListener("keydown", (e) => {
    无可见把手。电脑按住任务区域移动即拖；手机长按约 360ms 后移动。
    两种启动方式共用下面同一套占位、让位、边界和落位逻辑。 */
 let dg = null, press = null, suppressClick = false, suppressTimer = null;
+/* tapTrack：记下这次手指是从哪按下去的，用来分清"点一下"和"只是滑动列表"。
+   scrolledAt：手指滑过的时刻，浏览器事后再补的 click 不算数。 */
+let tapTrack = null, scrolledAt = 0;
 
 function draggableRow(target) {
   const row = target.closest(".row");
@@ -899,12 +902,18 @@ document.addEventListener("pointercancel", mouseRelease);
 /* 手机：未长按前允许正常滚屏；长按成功后，后续移动只用于排序。 */
 $("list").addEventListener("touchstart", (e) => {
   if (dg) { e.preventDefault(); return; }
-  if (e.touches.length !== 1) { cancelPress(); return; }
-  const row = draggableRow(e.target); if (!row) return;
+  if (e.touches.length !== 1) { cancelPress(); tapTrack = null; return; }
   const t = e.touches[0];
+  tapTrack = { id: t.identifier, x: t.clientX, y: t.clientY, moved: false, top: $("list").scrollTop, at: Date.now() };
+  scrolledAt = 0;
+  const row = draggableRow(e.target); if (!row) return;
   beginPress(row, t.identifier, t.clientX, t.clientY, "touch");
 }, { passive: false });
 document.addEventListener("touchmove", (e) => {
+  if (tapTrack) {                                   /* 手指离开按下点超过 10px：这次是在滑，不是在点 */
+    const tt = Array.from(e.touches).find(x => x.identifier === tapTrack.id);
+    if (tt && Math.hypot(tt.clientX - tapTrack.x, tt.clientY - tapTrack.y) > 10) { tapTrack.moved = true; scrolledAt = Date.now(); }
+  }
   const active = dg && dg.kind === "touch" ? dg : press && press.kind === "touch" ? press : null;
   if (!active) return;
   const t = Array.from(e.touches).find(x => x.identifier === active.id); if (!t) return;
@@ -919,6 +928,7 @@ document.addEventListener("touchmove", (e) => {
   }
 }, { passive: false });
 function touchRelease(e) {
+  if (tapTrack && Array.from(e.changedTouches).some(t => t.identifier === tapTrack.id)) tapTrack = null;
   const active = dg && dg.kind === "touch" ? dg : press && press.kind === "touch" ? press : null;
   if (!active || !Array.from(e.changedTouches).some(t => t.identifier === active.id)) return;
   if (dg) endDrag(); else cancelPress();
@@ -1039,6 +1049,7 @@ $("input").addEventListener("click", () => { needLogin(); });
 
 $("list").onclick = (e) => {
   if (suppressClick) { e.preventDefault(); return; }
+  if (scrolledAt && Date.now() - scrolledAt < 400) { e.preventDefault(); return; }   /* 刚滑完，浏览器补的 click 不算点 */
   const row = e.target.closest(".row"); if (!row) return;
   const id = row.dataset.id;
   const act = e.target.closest("[data-act]");
@@ -1047,11 +1058,19 @@ $("list").onclick = (e) => {
   if (a === "del") return deleteTap(id);
   openDetail(id);                              /* 点一下文字就打开二级页面（手机电脑都一样） */
 };
-/* 手机上有些浏览器不报 click，用触摸结束兜底；按住拖动排序时不算 */
+/* 手机上有些浏览器不报 click，用触摸结束兜底；按住拖动排序时不算。
+   只有"真点了一下"才弹窗：手指滑过、列表滚过、按得太久，都不算点。 */
 $("list").addEventListener("touchend", (e) => {
   if (dg || suppressClick) return;
   const row = e.target.closest(".row"); if (!row) return;
   if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
+  const tp = tapTrack; tapTrack = null;
+  if (!tp) return;
+  const t = Array.from(e.changedTouches).find(x => x.identifier === tp.id); if (!t) return;
+  if (tp.moved) return;                                             /* 手指滑过了：是在滚列表 */
+  if (Math.hypot(t.clientX - tp.x, t.clientY - tp.y) > 10) return;  /* 松手位置离按下的地方太远 */
+  if (Math.abs($("list").scrollTop - tp.top) > 2) return;            /* 列表已经滚动了 */
+  if (Date.now() - tp.at > 800) return;                             /* 按得太久，不算点 */
   openDetail(row.dataset.id);
   e.preventDefault();                          /* 别让浏览器再补一个 click，正好落到刚弹出来的文字框上 */
 });
