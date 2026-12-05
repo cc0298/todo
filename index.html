@@ -108,6 +108,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button:hover { background: #f2f4f9; }
 .dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
 .dlg-btns button.ok:hover { background: #4f5fb8; }
+.dlg-btns button.ghost { border: 1px solid #d7dbe8; background: #fff; }
+.dlg-btns button.ghost:hover { background: #f2f4f9; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
 
 /* ---------- 二级页面：双击任务打开 ---------- */
@@ -262,7 +264,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
       <div class="dlg-btns">
-        <button type="button" id="dtToggle">标记完成</button>
+        <button type="button" class="ghost" id="dtToggle">标记完成</button>
         <span class="grow"></span>
         <button type="button" class="ok" id="dtSave">保存</button>
       </div>
@@ -312,11 +314,15 @@ const AUTH_KEY = "todo.auth";
 const SYNCED_KEY = "todo.synced";
 const DIRTY_KEY = "todo.dirty";    /* 本机有还没传到云端的改动 */
 const CLOUD_KEY = "todo.cloud";    /* 这台设备上次见到的云端内容 */
+const OFFLINE_KEY = "todo.offline";  /* 本机有"没登录时做的改动"（登录后不许拿它覆盖云端） */
 function loadSession() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); } catch (e) { return null; } }
 function saveSession(s) { try { s ? localStorage.setItem(AUTH_KEY, JSON.stringify(s)) : localStorage.removeItem(AUTH_KEY); } catch (e) {} }
 function setDirty() { try { localStorage.setItem(DIRTY_KEY, "1"); } catch (e) {} }
 function clearDirty() { try { localStorage.removeItem(DIRTY_KEY); } catch (e) {} }
 function hasUnsent() { try { return !!localStorage.getItem(DIRTY_KEY); } catch (e) { return false; } }
+function markOfflineEdit() { try { localStorage.setItem(OFFLINE_KEY, "1"); } catch (e) {} }
+function clearOfflineEdit() { try { localStorage.removeItem(OFFLINE_KEY); } catch (e) {} }
+function hasOfflineEdit() { try { return !!localStorage.getItem(OFFLINE_KEY); } catch (e) { return false; } }
 function rememberCloud(d) { try { localStorage.setItem(CLOUD_KEY, JSON.stringify(d)); } catch (e) {} }
 function lastCloud() { try { return JSON.parse(localStorage.getItem(CLOUD_KEY) || "null"); } catch (e) { return null; } }
 
@@ -435,7 +441,7 @@ function blinkDot() {
 }
 function scheduleSave() {
   localSave(); setDirty(); dirty = true;
-  if (!signedIn) return;
+  if (!signedIn) { markOfflineEdit(); return; }   /* 没登录时的改动：登录后不许覆盖云端 */
   clearTimeout(saveTimer);
   saveTimer = setTimeout(cloudSave, 400);       /* 0.4 秒没新改动就上传（原来 0.8 秒） */
 }
@@ -446,6 +452,20 @@ async function syncFromCloud() {
     const row = await cloudLoad();
     if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
     const cloud = row.data; cloudAt = row.at; cloudRaw = row.raw;
+    if (hasUnsent() && hasOfflineEdit()) {
+      /* 这些改动是"没登录的时候"做的（比如退出后误删）。
+         绝不能拿去覆盖云端：云端的待办全部保留，本机新加的补上去，删掉的不算数。 */
+      clearOfflineEdit();
+      const have = new Set(cloud.tasks.map(t => t.id));
+      const extra = S.tasks.filter(t => !have.has(t.id));          /* 本机新加的 */
+      const gone = cloud.tasks.filter(t => !S.tasks.some(x => x.id === t.id)).length;   /* 没登录时删掉的 */
+      S = normalize({ tasks: cloud.tasks.concat(extra) });
+      localSave(); dirty = false; clearDirty(); render();
+      if (extra.length) { setSync("off", "正在上传到云端…"); await cloudSave(); }
+      else { rememberCloud(S); markSynced(); setSync("on", "已同步到云端"); blinkDot(); }
+      if (gone) toast("没登录时删掉的 " + gone + " 条没有生效，已从云端恢复", null, 6000, "good");
+      return;
+    }
     if (hasUnsent()) {
       /* 本机有没传上去的改动：绝不能让云端把它盖掉。
          只把"云端新加、这台设备还没见过"的待办补进来，本机删掉的不复活。 */
