@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="33">
+<meta name="app-ver" content="34">
 <title>我的待办</title>
 <style>
 :root {
@@ -513,6 +513,7 @@ async function pushDirty() {
   let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
   let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
   let goneN = 0;                                  /* 云端亲口确认"已经彻底没有了"、本机也跟着去掉的条数 */
+  const dels = [];                                /* 本机删掉、要告诉云端的：攒起来一批一起传（删 20 条也只发 1 个请求） */
   for (const id of ids) {
     const t = S.tasks.find(x => x.id === id);
     const isTomb = !!tomb[id];
@@ -523,22 +524,9 @@ async function pushDirty() {
     if (!t && isTomb && !haveBase) {                              /* 云端从来没有过这条：本机删掉就行 */
       delete dirty[id]; delete tomb[id]; delete base[id]; continue;
     }
+    if (!t) { dels.push(id); continue; }           /* 删除：把云端那一行标成"已删"，攒到下面一批一起传 */
     const q = TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id);
-    if (!t) {
-      /* 删除：把云端那一行标成"已删"。删了就是删了，别的设备改过它也不复活。 */
-      const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
-                                  body: JSON.stringify({ deleted: true }) });
-      if (rows && rows.length) { base[id] = rows[0].rev; delete dirty[id]; }
-      else {
-        /* 云端没接住这次删除：多半是那一行已经被彻底删掉了（别的设备清空了回收站）。
-           单独再读一次确认（保险 ①）：真没有了 → "我删过了"的记号也用不上了，顺手清掉；
-           还在（只是这次没传成）→ 记号留着，下一轮接着传。 */
-        const row = await fetchRow(id);
-        if (!row) { delete dirty[id]; delete base[id]; delete tomb[id]; gone[id] = 1; }
-        else if (row.rev > (base[id] || 0)) base[id] = row.rev;
-      }
-      sent++;
-    } else if (haveBase) {
+    if (haveBase) {
       /* 改过的条目：只带改过的字段 */
       const body = {};
       if (mask.text) body.text = t.text;
@@ -572,6 +560,25 @@ async function pushDirty() {
       if (rows && rows.length) { base[id] = rows[0].rev; sent++; }
       else { took++; const row = await fetchRow(id); if (row) applyRow(row, true); }
       delete dirty[id];
+    }
+  }
+  /* 删除：一批一起传（50 条一个请求）。删了就是删了，别的设备改过它也不复活。
+     这个请求要是没成，记号都留着，下一轮接着传 —— 一条都不会丢。 */
+  for (let i = 0; i < dels.length; i += 50) {
+    const part = dels.slice(i, i + 50);
+    const q = TABLE + "?user_id=eq." + session.user.id + "&id=in.(" + part.map(encodeURIComponent).join(",") + ")";
+    const rows = await api(q, { method: "PATCH", headers: { Prefer: "return=representation" },
+                                body: JSON.stringify({ deleted: true }) });
+    const got = {};
+    for (const r of rows || []) got[r.id] = r;
+    for (const id of part) {
+      if (got[id]) { base[id] = got[id].rev; delete dirty[id]; sent++; continue; }
+      /* 云端没回显这一行：多半是它已经被彻底删掉了（别的设备清空了回收站）。
+         单独再读一次确认（保险 ①）：真没有了 → "我删过了"的记号也用不上了，顺手清掉；
+         还在（只是这次没传成）→ 记号留着，下一轮接着传。 */
+      const row = await fetchRow(id);
+      if (!row) { delete dirty[id]; delete base[id]; delete tomb[id]; gone[id] = 1; }
+      else if (row.rev > (base[id] || 0)) base[id] = row.rev;
     }
   }
   saveMaps();
@@ -1021,19 +1028,10 @@ function remove(id) {
   if (needLogin()) return;               /* 没登录：不许删 */
   clearTimeout(armTimer); armId = null;
   const at = S.tasks.findIndex(x => x.id === id);      /* 记下它原来排在第几位 */
-  const one = at >= 0 ? S.tasks[at] : null;            /* 只留这一条，不留整个列表的快照 */
   if (at >= 0) S.tasks.splice(at, 1);
   tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
   scheduleSave(id, ["deleted"]); render();
-  toast("已删除", () => {
-    if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
-    if (gone[id]) {                              /* 这 2 秒里云端说了：这一行已经被彻底删掉了 —— 不插回去 */
-      toast("这条云端已删，撤不回", null, 3000); return;
-    }
-    if (!one || S.tasks.some(x => x.id === id)) return;   /* 这 2 秒里它已经被放回来了：别重复加 */
-    S.tasks.splice(Math.min(at, S.tasks.length), 0, one);  /* 只把这一条放回原位，别的一条都不动 */
-    delete tomb[id]; scheduleSave(id, ["deleted"]); render();
-  }, 2000);                                       /* 撤销按钮只留 2 秒 */
+  /* 不弹"已删除 / 撤销"了：删错了去回收站捞，那儿有全部删掉的东西 */
 }
 /* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
 const ARM_MS = 500;
@@ -1430,13 +1428,23 @@ function binTime(iso) {                  /* 云端记的"最后修改时间" = �
   return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 async function loadBin() {
-  const rows = await api(TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id +
-                        "&deleted=eq.true&order=updated_at.desc&limit=500");
-  binRows = rows || [];
+  /* 一页一页全读回来，不设上限：不管回收站里攒了多少，点进去看到的就是全的 */
+  const rows = []; let lastId = "";
+  for (let page = 0; page < 40; page++) {
+    let q = TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id + "&deleted=eq.true&order=id.asc&limit=500";
+    if (lastId) q += "&id=gt." + encodeURIComponent(lastId);
+    const r = await api(q);
+    if (!r || !r.length) break;
+    for (const x of r) rows.push(x);
+    if (r.length < 500) break;
+    lastId = r[r.length - 1].id;
+  }
+  rows.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));   /* 最近删的排最上面 */
+  binRows = rows;
 }
 function renderBin() {
   const box = $("binList"); box.innerHTML = "";
-  $("binTitle").textContent = "回收站（" + binRows.length + (binRows.length >= 500 ? "+" : "") + " 条）";
+  $("binTitle").textContent = "回收站（" + binRows.length + " 条）";
   const eb = $("binEmpty");
   eb.disabled = !binRows.length;
   if (!binArm) { eb.textContent = "清空回收站"; eb.classList.remove("arm"); }
@@ -1459,19 +1467,35 @@ function binDisarm() {
   clearTimeout(binArmTimer); binArm = false; binArmTimer = null;
   const b = $("binEmpty"); b.textContent = "清空回收站"; b.classList.remove("arm");
 }
+let binSeq = 0;                                  /* 第几次打开回收站：只认最后一次的读取结果 */
 async function openBin() {
   $("menu").classList.add("hide");
   if (needLogin()) return;
   binDisarm();
+  const my = ++binSeq;
   $("bin").classList.remove("hide");
   $("binMsg").textContent = "正在读取…";
+  $("binMsg").onclick = null; $("binMsg").style.cursor = "";
   $("binList").innerHTML = ""; $("binTitle").textContent = "回收站";
+  binRows = [];                                   /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
+  renderBin();
   try {
-    await purgeOld(true);                     /* 顺手把超过 30 天的清掉 */
+    /* 先把本机删掉、还没传上去的全部传完 —— 不然云端只有一部分，回收站就会少几条 */
+    clearTimeout(saveTimer);
+    for (let i = 0; syncing && i < 400; i++) await new Promise(r => setTimeout(r, 50));   /* 正在同步：等它跑完 */
+    if (hasUnsent()) { await pushDirty(); saveMaps(); }
+    if (my !== binSeq) return;
+    await purgeOld(true);                         /* 顺手把超过 30 天的清掉 */
     await loadBin();
+    if (hasUnsent()) { await pushDirty(); saveMaps(); await loadBin(); }   /* 等的时候又删了几条：补传一次再读 */
+    if (my !== binSeq) return;
     $("binMsg").textContent = "";
   } catch (e) {
-    $("binMsg").textContent = e.message || "读取失败";
+    if (my !== binSeq) return;
+    binRows = [];
+    $("binMsg").textContent = "没读全（" + (e.message || "网络不好") + "），点这里重试";
+    $("binMsg").style.cursor = "pointer";
+    $("binMsg").onclick = () => { openBin(); };
   }
   renderBin();
 }
