@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="26">
+<meta name="app-ver" content="27">
 <title>我的待办</title>
 <style>
 :root {
@@ -802,7 +802,7 @@ function remove(id) {
   toast("已删除", () => {
     if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
     S.tasks = snap; delete tomb[id]; scheduleSave(id, ["deleted"]); render();
-  });
+  }, 2000);                                       /* 撤销按钮只留 2 秒 */
 }
 /* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
 const ARM_MS = 500;
