@@ -57,9 +57,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .acts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .icon-btn { width: 36px; height: 36px; border-radius: 4px; display: grid; place-items: center;
-            color: inherit; opacity: .9; flex: none; transition: background .15s; }
+            color: inherit; opacity: .9; flex: none; transition: background .15s; position: relative; }
 .icon-btn svg { width: 18px; height: 18px; }
 .icon-btn:hover { background: rgba(255,255,255,.16); opacity: 1; }
+/* 同步出问题时，齿轮右上角亮个红点 */
+.icon-btn.warn::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
+                        border-radius: 50%; background: #ff5b5b; box-shadow: 0 0 0 2px rgba(255,255,255,.9); }
 
 /* ---------- 更多菜单 ---------- */
 .menu { position: absolute; top: 72px; right: var(--gut); z-index: 30; width: 300px; max-width: calc(100vw - 24px); padding: 8px;
@@ -270,8 +273,15 @@ function localSave() { try { localStorage.setItem(LS, JSON.stringify(S)); } catc
 /* ============ 云端（Supabase） ============ */
 const AUTH_KEY = "todo.auth";
 const SYNCED_KEY = "todo.synced";
+const DIRTY_KEY = "todo.dirty";    /* 本机有还没传到云端的改动 */
+const CLOUD_KEY = "todo.cloud";    /* 这台设备上次见到的云端内容 */
 function loadSession() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); } catch (e) { return null; } }
 function saveSession(s) { try { s ? localStorage.setItem(AUTH_KEY, JSON.stringify(s)) : localStorage.removeItem(AUTH_KEY); } catch (e) {} }
+function setDirty() { try { localStorage.setItem(DIRTY_KEY, "1"); } catch (e) {} }
+function clearDirty() { try { localStorage.removeItem(DIRTY_KEY); } catch (e) {} }
+function hasUnsent() { try { return !!localStorage.getItem(DIRTY_KEY); } catch (e) { return false; } }
+function rememberCloud(d) { try { localStorage.setItem(CLOUD_KEY, JSON.stringify(d)); } catch (e) {} }
+function lastCloud() { try { return JSON.parse(localStorage.getItem(CLOUD_KEY) || "null"); } catch (e) { return null; } }
 
 async function authPost(path, body) {
   const r = await fetch(SUPABASE_URL + "/auth/v1/" + path, {
@@ -327,7 +337,7 @@ async function cloudLoad() {                    /* 返回 { data, at }；云端�
 }
 async function cloudSave() {
   if (!signedIn || saving) return;
-  saving = true; setSync("off", "正在同步到云端…");
+  saving = true; if (!syncErr) setSync("off", "正在同步到云端…");
   try {
     for (let i = 0; i < 2; i++) {
       try {
@@ -338,18 +348,19 @@ async function cloudSave() {
           body: JSON.stringify({ user_id: session.user.id, data: S, updated_at: stamp })
         });
         cloudAt = new Date(stamp).getTime();
-        dirty = false; setSync("on", "已同步到云端");
+        dirty = false; clearDirty(); rememberCloud(S);
+        setSync("on", "已同步到云端");
         return;
       } catch (e) {
         if (i === 1 || !signedIn) throw e;           /* 网络抖动时自动重试一次 */
         await new Promise(r => setTimeout(r, 1500));
       }
     }
-  } catch (e) { setSync("err", "同步失败 · 数据还在本机"); }
+  } catch (e) { syncFailed("同步失败 · 数据还在本机"); }
   finally { saving = false; }
 }
 function scheduleSave() {
-  localSave(); dirty = true;
+  localSave(); setDirty(); dirty = true;
   if (!signedIn) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(cloudSave, 800);
@@ -361,6 +372,15 @@ async function syncFromCloud(tip) {
     const row = await cloudLoad();
     if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
     const cloud = row.data; cloudAt = row.at;
+    if (hasUnsent()) {
+      /* 本机有没传上去的改动：绝不能让云端把它盖掉。
+         只把"云端新加、这台设备还没见过"的待办补进来，本机删掉的不复活。 */
+      absorb(cloud);
+      setSync("off", "正在上传到云端…");
+      await cloudSave(); markSynced();
+      if (tip) toast("已把没传上去的改动补传");
+      return;
+    }
     /* 这台设备第一次登录：本机和云端合并，只补不删，谁的待办都不丢 */
     if (!localStorage.getItem(SYNCED_KEY) && S.tasks.length) {
       const have = new Set(cloud.tasks.map(t => t.id));
@@ -375,15 +395,45 @@ async function syncFromCloud(tip) {
       }
     }
     S = cloud; localSave(); dirty = false; render();
-    markSynced();
+    rememberCloud(cloud); markSynced();
     setSync("on", "已同步到云端");
     if (tip) toast("已是最新");
-  } catch (e) { setSync("err", "读取云端失败 · 请重试"); }
+  } catch (e) { syncFailed("读取云端失败 · 请重试"); }
 }
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
+let syncWarned = false, syncErr = false;
+function setSync(state, text) {
+  $("led").className = "led " + state; $("syncText").textContent = text;
+  if (state === "err") syncErr = true;               /* 出过错就记着，直到下次同步成功 */
+  if (state === "on") { syncErr = false; syncWarned = false; }
+  $("btnMore").classList.toggle("warn", syncErr);    /* 齿轮上亮个红点，提醒你去看一眼 */
+}
+function syncFailed(msg) {
+  setSync("err", msg);
+  if (!syncWarned) { syncWarned = true; toast("同步失败，数据还在本机，网络恢复后会自动补传"); }
+}
 
 /* ============ 实时同步：页面开着时每隔几秒看一眼云端 ============ */
 const POLL_MS = 1500;
+/* 把"云端新加、这台设备还没见过"的待办补进本机：只补不删，本机删掉的不复活 */
+function absorb(cloud) {
+  const mine = new Set(S.tasks.map(t => t.id));
+  const known = new Set((((lastCloud() || {}).tasks) || []).map(t => t.id));
+  const add = cloud.tasks.filter(t => !mine.has(t.id) && !known.has(t.id));
+  if (!add.length) return false;
+  S = normalize({ tasks: S.tasks.concat(add) });
+  localSave(); render();
+  return true;
+}
+/* 本机有没传上去的改动时：先看云端有没有别人新加的，补进来再整体上传 */
+async function retryUp() {
+  if (saving || polling) return;
+  polling = true;
+  try { const row = await cloudLoad(); if (row) absorb(row.data); }
+  catch (e) { /* 读不到就按本机原样传 */ }
+  finally { polling = false; }
+  await cloudSave();
+}
 async function cloudStamp() {
   const rows = await api(TABLE + "?select=updated_at&user_id=eq." + session.user.id + "&limit=1");
   return rows && rows.length ? new Date(rows[0].updated_at).getTime() : null;
@@ -394,7 +444,7 @@ async function pollCloud() {
   if (document.body.classList.contains("is-dragging")) return;      /* 正在拖动排序 */
   const ae = document.activeElement;
   if (ae && ae.className === "edit") return;                        /* 正在改任务文字 */
-  if (dirty) { if (!saving) cloudSave(); return; }                  /* 本机有没传上去的改动，再试一次 */
+  if (dirty || hasUnsent()) { retryUp(); return; }                  /* 本机有没传上去的改动，再试一次 */
   polling = true;
   try {
     const at = await cloudStamp();
@@ -405,12 +455,12 @@ async function pollCloud() {
     if (!row) return;
     cloudAt = row.at;
     S = row.data; localSave(); render();
+    rememberCloud(row.data);
     setSync("on", "已同步到云端");
   } catch (e) { /* 网络抽风，下一轮再试 */ }
   finally { polling = false; }
 }
 setInterval(pollCloud, POLL_MS);
-function setSync(state, text) { $("led").className = "led " + state; $("syncText").textContent = text; }
 
 /* ============ 提示 ============ */
 function toast(msg, undo) {
