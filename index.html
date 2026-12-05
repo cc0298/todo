@@ -376,18 +376,19 @@ function remove(id) {
   scheduleSave(); render();
   toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
 }
-/* 点叉：立即变红色“删除?”；再点一次才真正删除。5 秒不操作自动复原。 */
+/* 点叉：立即变红色“删除?”；再点一次才真正删除。0.5 秒不操作自动复原。 */
+const ARM_MS = 500;
 function deleteTap(id) {
   if (armId === id) return remove(id);
   armId = id; render();
   clearTimeout(armTimer);
   armTimer = setTimeout(() => {
     if (document.activeElement && document.activeElement.className === "edit") {
-      armTimer = setTimeout(() => { armId = null; render(); }, 5000);
+      armTimer = setTimeout(() => { armId = null; render(); }, ARM_MS);
       return;
     }
     armId = null; render();
-  }, 5000);
+  }, ARM_MS);
 }
 function edit(id, text) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
