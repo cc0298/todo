@@ -75,7 +75,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 
 /* ---------- 更多菜单 ---------- */
-.menu { position: absolute; top: 72px; right: var(--gut); z-index: 30; width: 300px; max-width: calc(100vw - 24px); padding: 8px;
+.menu { position: absolute; top: 72px; right: var(--gut); z-index: 30; width: max-content; min-width: 172px; padding: 8px;
         background: #fff; border-radius: 6px;
         box-shadow: 0 6px 24px rgba(20,30,80,.24);
         animation: pin .14s cubic-bezier(.2,.8,.2,1); }
@@ -235,10 +235,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   </form>
 
   <div class="menu hide" id="menu">
-    <button id="btnSync" aria-label="云端同步"><span class="led" id="led"></span><span class="m-t">云端同步</span></button>
-    <button id="btnLogout" aria-label="退出登录"><span class="led" id="ledAuth"></span><span class="m-t">退出登录</span></button>
-    <div class="m-div"></div>
-    <button id="btnExport"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span class="m-t">导出备份</span></button>
+    <button id="btnLogout" aria-label="账号"><span class="led" id="ledAuth"></span><span class="m-t" id="authText">退出登录</span></button>
     <button id="btnAuto" aria-label="自动备份"><span class="led" id="ledAuto"></span><span class="m-t">自动备份</span></button>
   </div>
 
@@ -258,7 +255,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <!-- 二级页面：双击任务才打开 -->
   <div class="dlg hide" id="detail">
     <div class="dlg-box detail-box">
-      <div class="dlg-title">待办详情</div>
       <textarea id="dtText" rows="3" maxlength="300" placeholder="任务内容"></textarea>
       <div class="dt-rows">
         <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
@@ -266,9 +262,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
       <div class="dlg-btns">
-        <button type="button" class="danger" id="dtDelete">删除</button>
-        <span class="grow"></span>
         <button type="button" id="dtToggle">标记完成</button>
+        <span class="grow"></span>
         <button type="button" class="ok" id="dtSave">保存</button>
       </div>
     </div>
@@ -347,7 +342,7 @@ async function signIn(email, password) {
   return setSession(await authPost("token?grant_type=password", { email, password }));
 }
 function signOut(silent) {
-  session = null; signedIn = false; cloudAt = null; saveSession(null);
+  session = null; signedIn = false; cloudAt = null; cloudRaw = null; cloudEtag = null; saveSession(null);
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
   if (!silent) toast("已退出登录");
@@ -378,15 +373,26 @@ async function cloudLoad() {                    /* 返回 { data, at, raw }；�
   return { data: normalize(rows[0].data || {}), at: new Date(rows[0].updated_at).getTime(), raw: rows[0].updated_at };
 }
 let casOk = true;                               /* "条件写"能不能用；万一服务端不支持就退回普通写 */
+let cloudRaw = null;                            /* 上次见到的云端版本号（原文），条件写要用 */
 async function cloudSave() {
   if (!signedIn || saving) return;
   saving = true; if (!syncErr) setSync("off", "正在同步到云端…");
   try {
     for (let i = 0; i < 5; i++) {
+      const stamp = new Date().toISOString();
+      /* 快路径：上次轮询刚确认过云端没被人改过 → 不用先读，直接条件写（省一次往返，快一倍）。
+         条件写带着版本号：万一别人抢先写了，这一步就写不进去，下面老老实实读一遍再写。 */
+      if (cloudRaw && casOk) {
+        const fast = await api(TABLE + "?user_id=eq." + session.user.id + "&updated_at=eq." + encodeURIComponent(cloudRaw), {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({ data: S, updated_at: stamp })
+        });
+        if (fast && fast.length) { savedOk(stamp); return; }
+      }
       /* 1) 先读云端，把别的设备刚加的并进来。读不到就不写，本机数据先留着，下次再试 */
       const row = await cloudLoad();
-      if (row) { cloudAt = row.at; absorb(row.data); }
-      const stamp = new Date().toISOString();
+      if (row) { cloudAt = row.at; cloudRaw = row.raw; absorb(row.data); }
       /* 2) 条件写：只有云端还是我刚读到的那个版本才写。
             别的设备抢先写了（返回空）就重读重试，绝不把别人的待办盖掉 */
       if (row && casOk) {
@@ -414,6 +420,8 @@ async function cloudSave() {
 }
 function savedOk(stamp) {
   cloudAt = new Date(stamp).getTime();
+  cloudRaw = stamp;                            /* 云端现在就是这个版本 */
+  cloudEtag = null;                            /* 标签作废：下次轮询重新拿一个 */
   dirty = false; clearDirty(); rememberCloud(S);
   try { localStorage.setItem("todo.cas", casOk ? "1" : "0"); } catch (e) {}
   setSync("on", "已同步到云端");
@@ -429,7 +437,7 @@ function scheduleSave() {
   localSave(); setDirty(); dirty = true;
   if (!signedIn) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(cloudSave, 800);
+  saveTimer = setTimeout(cloudSave, 400);       /* 0.4 秒没新改动就上传（原来 0.8 秒） */
 }
 async function syncFromCloud() {
   if (!signedIn) return;
@@ -437,7 +445,7 @@ async function syncFromCloud() {
   try {
     const row = await cloudLoad();
     if (row === null) { setSync("off", "正在上传到云端…"); await cloudSave(); markSynced(); return; }
-    const cloud = row.data; cloudAt = row.at;
+    const cloud = row.data; cloudAt = row.at; cloudRaw = row.raw;
     if (hasUnsent()) {
       /* 本机有没传上去的改动：绝不能让云端把它盖掉。
          只把"云端新加、这台设备还没见过"的待办补进来，本机删掉的不复活。 */
@@ -467,7 +475,7 @@ async function syncFromCloud() {
 function markSynced() { try { localStorage.setItem(SYNCED_KEY, "1"); } catch (e) {} }
 let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
 function setSync(state, text) {
-  $("led").className = "led " + state; $("btnSync").title = text;
+  $("btnMore").title = text;                     /* 详细状态：鼠标放在齿轮上能看到 */
   if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
@@ -482,9 +490,10 @@ function refreshDot() {
   $("btnMore").classList.toggle("warn", bad);
   refreshAuthDot();
 }
-/* 菜单里“退出登录”前面的小圆点：登录着 = 绿，没登录 = 红 */
+/* 菜单里账号那行：登录着 = 绿点 + "退出登录"；没登录 = 红点 + "登录账号" */
 function refreshAuthDot() {
   $("ledAuth").className = "led " + (signedIn ? "on" : "err");
+  $("authText").textContent = signedIn ? "退出登录" : "登录账号";
 }
 function syncFailed(msg, quiet) {
   setSync("err", msg);
@@ -496,7 +505,7 @@ function syncFailed(msg, quiet) {
 }
 
 /* ============ 实时同步：页面开着时每隔几秒看一眼云端 ============ */
-const POLL_MS = 1500;
+const POLL_MS = 1000;
 /* 把"云端新加、这台设备还没见过"的待办补进本机：只补不删，本机删掉的不复活 */
 function absorb(cloud) {
   const mine = new Set(S.tasks.map(t => t.id));
@@ -519,6 +528,11 @@ async function cloudStamp() {
   const rows = await api(TABLE + "?select=updated_at&user_id=eq." + session.user.id + "&limit=1");
   return rows && rows.length ? new Date(rows[0].updated_at).getTime() : null;
 }
+/* 轮询：带着上次拿到的"版本标签"去问云端。
+   没变 → 云端只回一个空的"没变"（省流量）；变了 → 直接把新数据带回来。
+   一次请求就搞定（原来要先问"变了吗"、再去取数据，两次请求，慢一倍）。
+   万一服务端不认这个标签（每次都把数据整份发回来），试 3 次就自动退回老办法。 */
+let cloudEtag = null, etagMiss = 0, etagOff = false;
 async function pollCloud() {
   if (!signedIn || polling) return;
   if (document.visibilityState !== "visible") return;
@@ -528,6 +542,34 @@ async function pollCloud() {
   refreshDot();                                                   /* 每轮都把圆点摆对，网络状态变了马上反映 */
   polling = true;
   try {
+    if (!etagOff) {
+      const h = { apikey: SUPABASE_KEY, Authorization: "Bearer " + session.access_token,
+                  "Content-Type": "application/json" };
+      if (cloudEtag) h["If-None-Match"] = cloudEtag;
+      const r = await fetch(SUPABASE_URL + "/rest/v1/" + TABLE +
+                            "?select=data,updated_at&user_id=eq." + session.user.id + "&limit=1", { headers: h });
+      if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
+      if (r.status === 304) {                                     /* 云端没变 */
+        etagMiss = 0;
+        if (syncErr) setSync("on", "已同步到云端");
+        return;
+      }
+      if (!r.ok) throw new Error("请求失败 " + r.status);
+      const rows = await r.json();
+      if (!rows || !rows.length) return;                          /* 云端还没数据 */
+      const at = new Date(rows[0].updated_at).getTime();
+      const changed = at !== cloudAt;
+      if (cloudEtag && !changed) { if (++etagMiss >= 3) etagOff = true; }   /* 认不出标签 → 退回老办法 */
+      else etagMiss = 0;
+      cloudEtag = r.headers.get("ETag") || null;
+      if (!changed) { if (syncErr) setSync("on", "已同步到云端"); return; }
+      cloudAt = at; cloudRaw = rows[0].updated_at;
+      S = normalize(rows[0].data || {}); localSave(); render();
+      rememberCloud(S);
+      setSync("on", "已同步到云端");
+      blinkDot();                                   /* 别的设备刚改了东西：绿点也闪一下，让你看见 */
+      return;
+    }
     const at = await cloudStamp();
     if (at === null) return;                                        /* 云端还没数据 */
     if (cloudAt === null) { cloudAt = at; }                         /* 开页时没读成云端：这次补读 */
@@ -537,7 +579,7 @@ async function pollCloud() {
     }
     const row = await cloudLoad();
     if (!row) return;
-    cloudAt = row.at;
+    cloudAt = row.at; cloudRaw = row.raw;
     S = row.data; localSave(); render();
     rememberCloud(row.data);
     setSync("on", "已同步到云端");
@@ -678,7 +720,7 @@ function openDetail(id) {
   $("dtDone").textContent = t.done ? fullDate(t.doneAt) : "—";
   $("dtToggle").textContent = t.done ? "改回未完成" : "标记完成";
   $("detail").classList.remove("hide");
-  setTimeout(() => { const a = $("dtText"); a.focus(); a.select(); }, 30);
+  /* 不自动选中文字、不自动跳进输入框：想改哪儿自己点哪儿，免得一打字整段没了 */
 }
 function saveDetailText() {                    /* 把框里的文字存回这条待办 */
   const t = S.tasks.find(x => x.id === detailId); if (!t) return null;
@@ -698,14 +740,6 @@ $("dtToggle").onclick = () => {
   const t = saveDetailText(); if (!t) return closeDetail(false);
   t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
   scheduleSave(); closeDetail(false);
-};
-$("dtDelete").onclick = () => {
-  const id = detailId; if (id === null) return;
-  detailId = null; $("detail").classList.add("hide");
-  const snap = S.tasks.slice();
-  S.tasks = S.tasks.filter(x => x.id !== id);
-  scheduleSave(); render();
-  toast("已删除", () => { S.tasks = snap; scheduleSave(); render(); });
 };
 $("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeDetail(true); });
 $("dtText").addEventListener("keydown", (e) => {
@@ -974,21 +1008,16 @@ function dataHash() {                        /* 数据指纹：用来判断"跟�
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return h + ":" + s.length;
 }
-function downloadBackup(withTime) {
+function downloadBackup() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: "application/json" }));
-  a.download = backupName(withTime); a.click();
+  a.download = backupName(true); a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   try {
     localStorage.setItem(AB_HASH, dataHash());
     localStorage.setItem(AB_AT, String(Date.now()));
   } catch (e) {}
 }
-$("btnExport").onclick = () => {
-  downloadBackup(false);
-  toast("已导出");
-  $("menu").classList.add("hide");
-};
 
 /* ============ 自动备份：开着网页时，数据一变就自己存一份到"下载"文件夹 ============
    浏览器规定下载必须有"人点一下"；所以第一次自动下载时，浏览器会弹框问
@@ -1018,13 +1047,9 @@ setInterval(autoBackupTick, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") autoBackupTick(); });
 $("btnAuto").onclick = () => { setAutoBackup(!autoBackup, true); };
 
-$("btnSync").onclick = () => {
-  $("menu").classList.add("hide");
-  if (!signedIn) openLogin();     /* 没登录时点这里登录；已登录就只是显示状态，不用点 */
-};
 $("btnLogout").onclick = () => {
   $("menu").classList.add("hide");
-  if (signedIn) signOut(false); else openLogin();   /* 没登录时这行是红点，点它也能去登录 */
+  if (signedIn) signOut(false); else openLogin();   /* 登录着点它退出；没登录点它去登录 */
 };
 
 /* ============ 登录框 ============ */
@@ -1053,7 +1078,11 @@ $("dlgForm").onsubmit = async (e) => {
 
 document.addEventListener("keydown", (e) => {
   const typing = ["input", "textarea"].includes((e.target.tagName || "").toLowerCase());
-  if (e.key === "Escape") { if (typing) e.target.blur(); return; }
+  if (e.key === "Escape") {
+    if (detailId !== null) { closeDetail(false); return; }   /* 二级页面开着：Esc 关掉，不保存 */
+    if (typing) e.target.blur();
+    return;
+  }
   if (typing) return;
   if (e.key === "n" || e.key === "N") { e.preventDefault(); $("input").focus(); }
 });
