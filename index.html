@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="27">
+<meta name="app-ver" content="28">
 <title>我的待办</title>
 <style>
 :root {
@@ -110,6 +110,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
+
+/* ---------- 回收站 ---------- */
+.bin-box { width: 380px; max-width: calc(100vw - 32px); max-height: 78vh; }
+.bin-note { font-size: 12px; color: var(--muted); margin-top: -4px; }
+.bin-list { flex: 1; min-height: 64px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.bin-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: #f2f4f9; border-radius: 6px; }
+.bin-row .t { flex: 1; min-width: 0; font-size: 14px; word-break: break-word; }
+.bin-row .d { font-size: 11.5px; color: var(--muted); flex: none; white-space: nowrap; }
+.bin-row button { height: 28px; padding: 0 10px; border-radius: 4px; font-size: 13px; color: var(--brand); flex: none; }
+.bin-row button:hover { background: #e4e8f8; }
+.bin-none { padding: 20px 0; text-align: center; font-size: 13.5px; color: var(--muted); }
+.dlg-btns button.danger { color: #d94a4a; }
+.dlg-btns button.danger:hover { background: #fbe9e9; }
+.dlg-btns button.danger.arm { background: #e5484d; color: #fff; }
 
 /* ---------- 二级页面：点任务打开，居中弹窗 ----------
    上面是任务文字，下面一张卡片三行（加入日期/当前状态/完成日期），大小跟着内容走。 */
@@ -238,6 +252,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="menu hide" id="menu">
     <button id="btnLogout" aria-label="账号"><span class="led" id="ledAuth"></span><span class="m-t" id="authText">退出登录</span></button>
     <button id="btnBackup" aria-label="手动备份"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg><span class="m-t">手动备份</span></button>
+    <button id="btnBin" aria-label="回收站"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.8 7l.8 12.5h8.8L17.2 7M10 11v5.5M14 11v5.5"/></svg><span class="m-t">回收站</span></button>
   </div>
 
   <div class="dlg hide" id="dlg">
@@ -261,6 +276,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
         <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 回收站：删掉的待办在云端只是打了"已删"标记，行还留着 —— 这里能看、能恢复、能彻底清掉 -->
+  <div class="dlg hide" id="bin">
+    <div class="dlg-box bin-box">
+      <div class="dlg-title">回收站</div>
+      <div class="bin-note">删掉超过 30 天的会自动彻底删除</div>
+      <div class="bin-list" id="binList"></div>
+      <div class="dlg-msg" id="binMsg"></div>
+      <div class="dlg-btns">
+        <button type="button" id="binClose">关闭</button>
+        <button type="button" id="binEmpty" class="danger">清空回收站</button>
       </div>
     </div>
   </div>
@@ -378,12 +407,17 @@ function signOut(silent) {
   clearTimeout(saveTimer); clearTimeout(dtTimer);
   armId = null; clearTimeout(armTimer);
   if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
+  binRows = []; clearTimeout(binArmTimer); binArm = false; binArmTimer = null;   /* 回收站也不留 */
+  if (!$("bin").classList.contains("hide")) {
+    $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
+  }
   S = { v: 3, tasks: [] };
   localSave(); clearMaps();
   try {                                   /* 旧版"自动备份"留下的记号，一并清掉 */
     localStorage.removeItem("todo.ab");
     localStorage.removeItem("todo.abhash");
     localStorage.removeItem("todo.abAt");
+    localStorage.removeItem("todo.purged");
   } catch (e) {}
   render();
   refreshAuthDot();
@@ -571,10 +605,12 @@ async function syncNow() {
   }
 }
 /* 老版本升上来：云端可能还没有本机这些条目。
-   把本机现有的都当成"还没传"——云端没有的补上去，云端已有的以云端为准。 */
+   把本机现有的都当成"还没传"——云端没有的补上去，云端已有的以云端为准。
+   云端已经有这条（知道它是第几版）就一律跳过：绝不覆盖云端、绝不复活已删的。 */
 function firstRun() {
   try { if (localStorage.getItem(MIG_KEY) === "1") return; } catch (e) {}
   for (const t of S.tasks) {
+    if (base[t.id] !== undefined) continue;      /* 云端已经有这条：一条都不动 */
     const d = dirty[t.id] || (dirty[t.id] = {});
     ALL_FIELDS.forEach(f => { d[f] = 1; });
   }
@@ -1184,6 +1220,160 @@ $("btnBackup").onclick = () => {
   toast("已备份到下载文件夹", null, 3000, "good");
 };
 
+/* ============ 回收站 ============
+   删除只是给云端那一行打"已删"标记，行还留着 —— 所以删错了能捞回来。
+   这里列出所有删掉的待办：能恢复，也能彻底删掉（真删，永久找不回）。
+   删掉超过 30 天的，自动彻底删除。 */
+const BIN_DAYS  = 30;
+const PURGE_KEY = "todo.purged";          /* 上次自动清理是什么时候 */
+let binRows = [], binBusy = false, binArm = false, binArmTimer = null;
+
+function binTime(iso) {                  /* 云端记的"最后修改时间" = 这条被删的时刻 */
+  const t = Date.parse(iso);
+  if (!isFinite(t)) return "";
+  const d = new Date(t), p = n => ("0" + n).slice(-2);
+  return (d.getMonth() + 1) + "月" + d.getDate() + "日 " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+async function loadBin() {
+  const rows = await api(TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id +
+                        "&deleted=eq.true&order=updated_at.desc&limit=500");
+  binRows = rows || [];
+}
+function renderBin() {
+  const box = $("binList"); box.innerHTML = "";
+  $("binEmpty").disabled = !binRows.length;
+  if (!binRows.length) {
+    const d = document.createElement("div");
+    d.className = "bin-none"; d.textContent = "回收站是空的";
+    box.appendChild(d); return;
+  }
+  for (const r of binRows) {
+    const row = document.createElement("div"); row.className = "bin-row";
+    const t = document.createElement("div"); t.className = "t"; t.textContent = r.text || "（空）";
+    const d = document.createElement("div"); d.className = "d"; d.textContent = binTime(r.updated_at);
+    const b = document.createElement("button"); b.type = "button"; b.textContent = "恢复";
+    b.onclick = () => restoreRow(r.id);
+    row.appendChild(t); row.appendChild(d); row.appendChild(b);
+    box.appendChild(row);
+  }
+}
+function binDisarm() {
+  clearTimeout(binArmTimer); binArm = false; binArmTimer = null;
+  const b = $("binEmpty"); b.textContent = "清空回收站"; b.classList.remove("arm");
+}
+async function openBin() {
+  $("menu").classList.add("hide");
+  if (needLogin()) return;
+  binDisarm();
+  $("bin").classList.remove("hide");
+  $("binMsg").textContent = "正在读取…";
+  renderBin();
+  try {
+    await purgeOld(true);                     /* 顺手把超过 30 天的清掉 */
+    await loadBin();
+    $("binMsg").textContent = "";
+  } catch (e) {
+    $("binMsg").textContent = e.message || "读取失败";
+  }
+  renderBin();
+}
+function closeBin() {
+  $("bin").classList.add("hide");
+  binDisarm();
+  binRows = [];                               /* 关掉就不留数据 */
+  $("binList").innerHTML = ""; $("binMsg").textContent = "";
+}
+async function restoreRow(id) {
+  if (binBusy || needLogin()) return;
+  binBusy = true;
+  try {
+    const rows = await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id), {
+      method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ deleted: false })
+    });
+    if (rows && rows.length) {
+      delete tomb[id]; delete dirty[id];      /* 本机"这条删了"的记号作废 */
+      applyRow(rows[0], true);                /* 云端这一行说了算：原样放回列表 */
+      saveMaps(); localSave(); render();
+      binRows = binRows.filter(r => r.id !== id);
+      toast("已恢复", null, 2500, "good");
+    } else {
+      await loadBin();                        /* 云端已经没这条了（比如刚被清掉）：重新读一遍 */
+    }
+  } catch (e) { toast(e.message || "恢复失败", null, 4000, "bad"); }
+  finally { binBusy = false; renderBin(); }
+}
+/* 彻底删除：只删"已经标了已删"的行 —— 查询条件里就带着 deleted=eq.true，
+   正常的待办碰不到。删完把本机关于这条的记号全清掉，免得它又传回云端。 */
+async function hardDelete(id) {
+  await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id) + "&deleted=eq.true",
+            { method: "DELETE" });
+  delete tomb[id]; delete dirty[id]; delete base[id];
+}
+async function emptyBin() {
+  if (binBusy || !binRows.length || needLogin()) return;
+  if (!binArm) {                              /* 第一次点：变红确认，3 秒不点就复原 */
+    binArm = true; const b = $("binEmpty"); b.textContent = "确定清空？"; b.classList.add("arm");
+    binArmTimer = setTimeout(binDisarm, 3000);
+    return;
+  }
+  binDisarm();
+  binBusy = true;
+  let n = 0;
+  try {
+    for (const r of binRows.slice()) { await hardDelete(r.id); n++; }
+    saveMaps();
+    binRows = [];
+    toast("已彻底删除 " + n + " 条", null, 3000, "good");
+  } catch (e) { toast(e.message || "删除失败", null, 4000, "bad"); }
+  finally {
+    binBusy = false;
+    try { await loadBin(); } catch (e) {}
+    renderBin();
+  }
+}
+/* 自动清理：删掉超过 30 天的，彻底删除。
+   "现在几点"问的是云端（响应头里的时间），不拿本机的钟 —— 本机日期要是被改错了，
+   宁可这轮不清，也绝不把回收站一下清光。 */
+async function purgeOld(quiet) {
+  if (!signedIn || !session) return 0;
+  try { localStorage.setItem(PURGE_KEY, String(Date.now())); } catch (e) {}
+  try {
+    const s = await keepFresh(); if (!s) return 0;
+    const gen = authGen;                     /* 这次清理属于哪次登录 */
+    const r = await fetch(SUPABASE_URL + "/rest/v1/" + TABLE +
+                          "?select=id,updated_at&user_id=eq." + session.user.id +
+                          "&deleted=eq.true&limit=500", {
+      headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token }
+    });
+    if (gen !== authGen) return 0;           /* 中途退出登录了：作废 */
+    if (r.status === 401) { signOut(true); return 0; }
+    if (!r.ok) return 0;
+    const now = Date.parse(r.headers.get("Date") || "");
+    const rows = await r.json().catch(() => []);
+    if (gen !== authGen) return 0;
+    if (!isFinite(now) || !rows || !rows.length) return 0;
+    const cutoff = now - BIN_DAYS * 86400000;
+    const old = rows.filter(x => Date.parse(x.updated_at) < cutoff);
+    if (!old.length) return 0;
+    for (const x of old) await hardDelete(x.id);
+    saveMaps();
+    if (!quiet) toast("回收站自动清掉了 " + old.length + " 条超过 " + BIN_DAYS + " 天的", null, 4000);
+    return old.length;
+  } catch (e) { return 0; }
+}
+async function maybePurge() {
+  if (!signedIn || !session) return;
+  let last = 0;
+  try { last = Number(localStorage.getItem(PURGE_KEY)) || 0; } catch (e) {}
+  if (Date.now() - last < 6 * 3600 * 1000) return;      /* 6 小时内不重复查 */
+  await purgeOld(true);
+}
+setInterval(maybePurge, 10 * 60 * 1000);
+$("btnBin").onclick = openBin;
+$("binClose").onclick = closeBin;
+$("binEmpty").onclick = emptyBin;
+$("bin").addEventListener("click", (e) => { if (e.target === $("bin")) closeBin(); });
+
 /* 网页改版了自动换新：每 90 秒看一眼线上是不是新版本，免得一直跑着旧代码。
    只在你没打字、没开二级页面、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
 const APP_VER = (document.querySelector('meta[name="app-ver"]') || {}).content || "";
@@ -1232,6 +1422,7 @@ $("dlgForm").onsubmit = async (e) => {
     closeLogin();
     await syncNow();
     toast("登录成功");
+    maybePurge();
   } catch (err) {
     $("dlgMsg").textContent = err.message || "登录失败";
   } finally { $("dlgOk").disabled = false; }
@@ -1240,6 +1431,7 @@ $("dlgForm").onsubmit = async (e) => {
 document.addEventListener("keydown", (e) => {
   const typing = ["input", "textarea"].includes((e.target.tagName || "").toLowerCase());
   if (e.key === "Escape") {
+    if (!$("bin").classList.contains("hide")) { closeBin(); return; }   /* 回收站开着：Esc 关掉 */
     if (detailId !== null) { closeDetail(false); return; }   /* 二级页面开着：Esc 关掉，不保存 */
     if (typing) e.target.blur();
     return;
@@ -1260,6 +1452,7 @@ async function initAuth() {
   try {
     await keepFresh();
     await syncNow();
+    maybePurge();                                   /* 顺手清一下回收站里超过 30 天的 */
   } catch (e) {
     /* 断网打不开：先当"已登录"用着（照样能加任务），等网络回来再续期；
        只有服务器明确说登录失效，才真的踢下线。 */
