@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="13">
+<meta name="app-ver" content="14">
 <title>我的待办</title>
 <style>
 :root {
@@ -343,19 +343,22 @@ async function signIn(email, password) {
 }
 function signOut(silent) {
   session = null; signedIn = false; cloudAt = null; cloudRaw = null; cloudEtag = null; saveSession(null);
-  if (!silent) {
-    /* 你自己点"退出登录"：这台设备上什么都不留，待办全部清空。
-       下次登录时原样从云端拿回来——这样退出后就不会再出现"本机还留着老数据"的情况。
-       （令牌过期被自动踢下线时不清，免得把你还没传上去的改动弄丢。） */
-    if (detailId !== null) closeDetail(false);
+  /* 没登录 = 这台设备上什么都不留：待办全部清空，下次登录原样从云端拿回来。
+     （不管是你自己点的退出，还是登录过期被踢，都一样清空。）
+     唯一例外：还有没传上去的改动（比如断网时刚加的）——那种先留着，登录后补上去，绝不丢。 */
+  const keep = dirty || hasUnsent();
+  if (!keep) {
+    if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
     S = { v: 3, tasks: [] };
     localSave(); dirty = false; clearDirty(); clearOfflineEdit();
     try { localStorage.removeItem(CLOUD_KEY); localStorage.removeItem(SYNCED_KEY); } catch (e) {}
     render();
+  } else {
+    markOfflineEdit();
   }
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (!silent) toast("已退出登录，本机待办已清空");
+  if (!silent) toast(keep ? "已退出登录（本机还有没传上去的改动，先留着）" : "已退出登录，本机待办已清空");
 }
 /* 令牌快过期时自动续期，不用重新登录 */
 async function keepFresh() {
@@ -467,7 +470,7 @@ async function syncFromCloud() {
       localSave(); dirty = false; clearDirty(); render();
       if (extra.length) { setSync("off", "正在上传到云端…"); await cloudSave(); }
       else { rememberCloud(S); markSynced(); setSync("on", "已同步到云端"); blinkDot(); }
-      if (gone) toast("没登录时删掉的 " + gone + " 条没有生效，已从云端恢复", null, 6000, "good");
+      if (gone) toast("云端的 " + gone + " 条待办已恢复（没登录时删掉的不算数）", null, 6000, "good");
       return;
     }
     if (hasUnsent()) {
@@ -740,10 +743,10 @@ function deleteTap(id) {
   }, ARM_MS);
 }
 /* ============ 二级页面：双击任务才打开（单击什么都不做，防误触） ============ */
-let detailId = null, dtTimer = null;
+let detailId = null, dtTimer = null, detailAt = 0;
 function openDetail(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
-  detailId = id;
+  detailId = id; detailAt = Date.now();
   $("dtText").value = t.text;
   $("dtCreated").textContent = fullDate(t.createdAt);
   $("dtState").textContent = t.done ? "已完成" : "未完成";
@@ -764,9 +767,12 @@ function closeDetail() {
   $("detail").classList.add("hide");
   render();
 }
-/* 文字一改就自动存，不用点保存；点面板外面的空白处或按回车关掉 */
+/* 文字一改就自动存，不用点保存；点面板外面的空白处或按回车关掉。
+   刚打开不到 0.45 秒时点空白处不算关（防止手快连点两下，刚打开就被点没了）。 */
 $("dtText").addEventListener("input", () => { clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500); });
-$("detail").addEventListener("click", (e) => { if (e.target === $("detail")) closeDetail(); });
+$("detail").addEventListener("click", (e) => {
+  if (e.target === $("detail") && Date.now() - detailAt > 450) closeDetail();
+});
 $("dtText").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); closeDetail(); }   /* 回车 = 关掉 */
   if (e.key === "Escape") { e.preventDefault(); closeDetail(); }               /* Esc = 关掉 */
@@ -1002,38 +1008,14 @@ $("list").onclick = (e) => {
   const a = act ? act.dataset.act : null;
   if (a === "toggle") return toggle(id);
   if (a === "del") return deleteTap(id);
-  /* 文字区：单击什么都不做（防止手一碰就进编辑）；
-     1 秒内连点两下 = 打开二级页面（有些手机浏览器不报双击、也不报触摸结束，这里兜底） */
-  const now = Date.now();
-  if (clkId === id && now - clkAt < 1000) { clkId = null; openDetail(id); }
-  else { clkId = id; clkAt = now; }
+  openDetail(id);                              /* 点一下文字就打开二级页面（手机电脑都一样） */
 };
-let clkId = null, clkAt = 0;
-/* 双击任务行 = 打开二级页面（改文字、看日期） */
-$("list").ondblclick = (e) => {
-  if (suppressClick) return;
+/* 手机上有些浏览器不报 click，用触摸结束兜底；按住拖动排序时不算 */
+$("list").addEventListener("touchend", (e) => {
+  if (dg || suppressClick) return;
   const row = e.target.closest(".row"); if (!row) return;
   if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
   openDetail(row.dataset.id);
-};
-/* 手机上双击不灵敏：改成认"两次按下"。同一条任务 0.9 秒内按下两次就算双击，
-   不管每次按多久（原来按"两次抬起间隔 0.35 秒"算，按得慢一点就认不出来）。 */
-let tapId = null, tapAt = 0, tap2 = null;
-$("list").addEventListener("touchstart", (e) => {
-  if (dg) { tapId = null; tap2 = null; return; }
-  const row = e.target.closest(".row"); if (!row) return;
-  if (e.target.closest("button")) { tapId = null; tap2 = null; return; }
-  const id = row.dataset.id, now = Date.now();
-  tap2 = (tapId === id && now - tapAt < 900) ? id : null;
-  tapId = id; tapAt = now;
-}, { passive: true });
-$("list").addEventListener("touchend", (e) => {
-  const want = tap2; tap2 = null;
-  if (!want || dg) return;                 /* 第二下没按完就拖动了 → 不算双击 */
-  const row = e.target.closest(".row");
-  if (!row || row.dataset.id !== want) return;
-  tapId = null;
-  openDetail(want);
 });
 
 $("seg").onclick = (e) => {
