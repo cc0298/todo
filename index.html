@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
+<meta name="app-ver" content="12">
 <title>我的待办</title>
 <style>
 :root {
@@ -108,8 +109,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button:hover { background: #f2f4f9; }
 .dlg-btns button.ok { background: var(--brand); color: #fff; font-weight: 600; }
 .dlg-btns button.ok:hover { background: #4f5fb8; }
-.dlg-btns button.ghost { border: 1px solid #d7dbe8; background: #fff; }
-.dlg-btns button.ghost:hover { background: #f2f4f9; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
 
 /* ---------- 二级页面：双击任务打开 ---------- */
@@ -264,7 +263,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
       <div class="dlg-btns">
-        <button type="button" class="ghost" id="dtToggle">标记完成</button>
+        <button type="button" class="ok" id="dtToggle">标记完成</button>
         <span class="grow"></span>
         <button type="button" class="ok" id="dtSave">保存</button>
       </div>
@@ -349,9 +348,19 @@ async function signIn(email, password) {
 }
 function signOut(silent) {
   session = null; signedIn = false; cloudAt = null; cloudRaw = null; cloudEtag = null; saveSession(null);
+  if (!silent) {
+    /* 你自己点"退出登录"：这台设备上什么都不留，待办全部清空。
+       下次登录时原样从云端拿回来——这样退出后就不会再出现"本机还留着老数据"的情况。
+       （令牌过期被自动踢下线时不清，免得把你还没传上去的改动弄丢。） */
+    if (detailId !== null) closeDetail(false);
+    S = { v: 3, tasks: [] };
+    localSave(); dirty = false; clearDirty(); clearOfflineEdit();
+    try { localStorage.removeItem(CLOUD_KEY); localStorage.removeItem(SYNCED_KEY); } catch (e) {}
+    render();
+  }
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (!silent) toast("已退出登录");
+  if (!silent) toast("已退出登录，本机待办已清空");
 }
 /* 令牌快过期时自动续期，不用重新登录 */
 async function keepFresh() {
@@ -785,7 +794,7 @@ function beginPress(row, id, x, y, kind) {
   cancelPress();
   press = { row, id, startX: x, startY: y, lastY: y, kind, timer: 0 };
   if (kind === "touch") {
-    press.timer = setTimeout(() => { if (press && press.kind === "touch") startDrag(press); }, 360);
+    press.timer = setTimeout(() => { if (press && press.kind === "touch") startDrag(press); }, 500);
   }
 }
 function startDrag(p) {
@@ -995,15 +1004,24 @@ $("list").ondblclick = (e) => {
   if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
   openDetail(row.dataset.id);
 };
-/* 手机上有些浏览器双击不触发 dblclick，这里自己认一下：0.35 秒内同一条任务连点两下 */
-let tapId = null, tapAt = 0;
-$("list").addEventListener("touchend", (e) => {
-  if (dg || suppressClick) return;
+/* 手机上双击不灵敏：改成认"两次按下"。同一条任务 0.6 秒内按下两次就算双击，
+   不管每次按多久（原来按"两次抬起间隔 0.35 秒"算，按得慢一点就认不出来）。 */
+let tapId = null, tapAt = 0, tap2 = null;
+$("list").addEventListener("touchstart", (e) => {
+  if (dg) { tapId = null; tap2 = null; return; }
   const row = e.target.closest(".row"); if (!row) return;
-  if (e.target.closest("button")) return;
+  if (e.target.closest("button")) { tapId = null; tap2 = null; return; }
   const id = row.dataset.id, now = Date.now();
-  if (tapId === id && now - tapAt < 350) { tapId = null; openDetail(id); }
-  else { tapId = id; tapAt = now; }
+  tap2 = (tapId === id && now - tapAt < 600) ? id : null;
+  tapId = id; tapAt = now;
+}, { passive: true });
+$("list").addEventListener("touchend", (e) => {
+  const want = tap2; tap2 = null;
+  if (!want || dg) return;                 /* 第二下没按完就拖动了 → 不算双击 */
+  const row = e.target.closest(".row");
+  if (!row || row.dataset.id !== want) return;
+  tapId = null;
+  openDetail(want);
 });
 
 $("seg").onclick = (e) => {
@@ -1066,6 +1084,30 @@ function autoBackupTick() {
 setInterval(autoBackupTick, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") autoBackupTick(); });
 $("btnAuto").onclick = () => { setAutoBackup(!autoBackup, true); };
+
+/* 网页改版了自动换新：每 90 秒看一眼线上是不是新版本，免得一直跑着旧代码。
+   只在你没打字、没开二级页面、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
+const APP_VER = (document.querySelector('meta[name="app-ver"]') || {}).content || "";
+let verChecking = false;
+async function checkVersion() {
+  if (verChecking || !navigator.onLine) return;
+  if (document.visibilityState !== "visible") return;
+  if (detailId !== null || dg || press) return;        /* 正在看详情 / 正在拖动 */
+  if ($("input").value.trim()) return;                  /* 正在打字 */
+  if (dirty || hasUnsent() || saving) return;           /* 有改动还没传上去，先别动 */
+  verChecking = true;
+  try {
+    const r = await fetch(location.pathname, { cache: "no-store" });
+    if (!r.ok) return;
+    const m = (await r.text()).match(/name="app-ver" content="(\d+)"/);
+    if (m && m[1] !== APP_VER) {
+      toast("网页已更新，正在换新…", null, 2000, "good");
+      setTimeout(() => location.reload(), 1200);
+    }
+  } catch (e) {} finally { verChecking = false; }
+}
+setInterval(checkVersion, 90 * 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkVersion(); });
 
 $("btnLogout").onclick = () => {
   $("menu").classList.add("hide");
