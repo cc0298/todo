@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="16">
+<meta name="app-ver" content="17">
 <title>我的待办</title>
 <style>
 :root {
@@ -111,25 +111,22 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .dlg-btns button.ok:hover { background: #4f5fb8; }
 .dlg-btns button:disabled { opacity: .6; cursor: default; }
 
-/* ---------- 二级页面：点任务打开，从右边滑出来的抽屉 ----------
-   只换结构：右边整高一块，上面是任务文字，下面一张卡片三行（加入日期/当前状态/完成日期）。 */
-.dt-wrap { position: fixed; inset: 0; z-index: 90; }
-.dt-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(46vw, 760px);
-            background: #fff; box-shadow: -10px 0 34px rgba(20,30,80,.20);
-            display: flex; flex-direction: column; gap: 18px; padding: 16px 30px 26px;
-            animation: slideIn .18s ease-out; }
-@keyframes slideIn { from { transform: translateX(100%); } to { transform: none; } }
-.dt-close { position: absolute; top: 10px; right: 14px; width: 34px; height: 34px; border-radius: 6px;
+/* ---------- 二级页面：点任务打开，居中弹窗 ----------
+   上面是任务文字，下面一张卡片三行（加入日期/当前状态/完成日期），大小跟着内容走。 */
+.detail-box { position: relative; width: min(92vw, 600px); gap: 14px; padding: 22px 22px 16px;
+              border-radius: 12px; }
+.dt-close { position: absolute; top: 8px; right: 10px; width: 32px; height: 32px; border-radius: 6px;
             display: grid; place-items: center; color: #8d97ad; }
 .dt-close:hover { background: #f2f4f9; }
-.dt-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+.dt-close svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
                 stroke-linecap: round; }
-#dtText { margin-top: 34px; padding: 0; border: 0; outline: none; resize: none; background: transparent;
-          font: inherit; font-size: 22px; font-weight: 600; line-height: 1.45; color: var(--text);
-          min-height: 32px; max-height: 58vh; overflow-y: auto; }
-.dt-card { border: 1px solid #e9edf4; border-radius: 8px; padding: 2px 18px; }
-.dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 50px;
-          font-size: 15px; color: #8d97ad; border-bottom: 1px solid #eef1f6; }
+#dtText { margin-top: 24px; padding: 12px 14px; border: 0; border-radius: 8px; outline: none; resize: none;
+          background: #f2f4f9; font: inherit; font-size: 16px; line-height: 1.6; color: var(--text);
+          min-height: 120px; max-height: 50vh; overflow-y: auto; }
+#dtText:focus { background: #e9edf8; }
+.dt-card { border: 1px solid #e9edf4; border-radius: 8px; padding: 0 14px; }
+.dt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; height: 42px;
+          font-size: 14px; color: #8d97ad; border-bottom: 1px solid #eef1f6; }
 .dt-row:last-child { border-bottom: 0; }
 .dt-row b { font-weight: 500; color: var(--text); }
 
@@ -216,8 +213,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .del { opacity: 1; }
   .menu { top: 60px; right: 12px; }
   .toast-wrap { bottom: 80px; }
-  .dt-panel { width: 100vw; padding: 12px 18px 20px; }
-  #dtText { font-size: 20px; }
+  .detail-box { padding: 20px 18px 14px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -263,19 +259,19 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
     </form>
   </div>
 
-  <!-- 二级页面：点任务打开，从右边滑出来的抽屉 -->
-  <div class="dt-wrap hide" id="detail">
-    <aside class="dt-panel">
+  <!-- 二级页面：点任务打开，居中弹窗 -->
+  <div class="dlg hide" id="detail">
+    <div class="dlg-box detail-box">
       <button type="button" class="dt-close" id="dtClose" aria-label="关闭">
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
-      <textarea id="dtText" rows="1" maxlength="300" placeholder="任务内容"></textarea>
+      <textarea id="dtText" rows="4" maxlength="300" placeholder="任务内容"></textarea>
       <div class="dt-card">
         <div class="dt-row"><span>加入日期</span><b id="dtCreated"></b></div>
         <div class="dt-row"><span>当前状态</span><b id="dtState"></b></div>
         <div class="dt-row"><span>完成日期</span><b id="dtDone"></b></div>
       </div>
-    </aside>
+    </div>
   </div>
 </div>
 
@@ -755,7 +751,7 @@ function deleteTap(id) {
     armId = null; render();
   }, ARM_MS);
 }
-/* ============ 二级页面：点任务打开，从右边滑出抽屉 ============ */
+/* ============ 二级页面：点任务打开，居中弹窗 ============ */
 let detailId = null, dtTimer = null, detailAt = 0;
 function sizeDetailText() {                 /* 文字框跟着字数长高，像标题一样铺开 */
   const ta = $("dtText");
