@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="21">
+<meta name="app-ver" content="22">
 <title>我的待办</title>
 <style>
 :root {
@@ -403,8 +403,11 @@ async function api(path, opts) {
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
 
-/* ---------- 把云端这一行套到本机 ---------- */
-function applyRow(r) {
+/* ---------- 把云端这一行套到本机 ----------
+   force = true：云端说了算（这一行云端已经有了的时候用），本机这条的改动作废。
+   默认情况下，如果本机这条还有没传上去的改动，就只覆盖本机没动过的字段，
+   脏标记也留着下一轮传 —— 不然同步那一下子的工夫，你刚写的字会被云端的旧内容盖掉。 */
+function applyRow(r, force) {
   const b = base[r.id];
   if (b !== undefined && r.rev <= b) return false;          /* 这个版本我已经看过了 */
   if (r.deleted) {                                          /* 云端说这条删了 */
@@ -420,8 +423,19 @@ function applyRow(r) {
     doneAt: (r.done_at === null || r.done_at === undefined) ? null : Number(r.done_at),
     order: Number(r.ord) || 0
   };
-  if (t) Object.assign(t, next); else S.tasks.push(next);
-  base[r.id] = r.rev; delete tomb[r.id]; delete dirty[r.id];
+  const mine = force ? null : dirty[r.id];                  /* 本机这条还没传上去的字段 */
+  if (!t) S.tasks.push(next);
+  else if (!mine) Object.assign(t, next);
+  else {
+    if (!mine.text) t.text = next.text;
+    if (!mine.done) t.done = next.done;
+    if (!mine.long) t.long = next.long;
+    if (!mine.created_at) t.createdAt = next.createdAt;
+    if (!mine.done_at) t.doneAt = next.doneAt;
+    if (!mine.ord) t.order = next.order;
+  }
+  base[r.id] = r.rev; delete tomb[r.id];
+  if (!mine) delete dirty[r.id];
   return true;
 }
 async function fetchRow(id) {
@@ -484,7 +498,7 @@ async function pushDirty() {
       /* 新加的条目：云端还没有 → 插一行。万一已经存在，不覆盖，以云端为准。 */
       const rows = await insertRow(t);
       if (rows && rows.length) base[id] = rows[0].rev;
-      else { took++; const row = await fetchRow(id); if (row) applyRow(row); }
+      else { took++; const row = await fetchRow(id); if (row) applyRow(row, true); }
       delete dirty[id];
     }
   }
@@ -992,12 +1006,24 @@ function endDrag() {
   finalRows.forEach(el => list.appendChild(el));
 
   if (d.moved) {
+    /* 只动被拖动影响到的那一段：这一段原来的顺序号按新次序发回去，段外的行一个字节都不碰。
+       （以前是整张列表 1..N 全部重排、全部重传；20 条没感觉，几百条就慢了。）
+       拖之前整张列表的顺序号如果不是一条比一条大（老数据、混着别的视图），就还按老办法整段重排。 */
+    const taskOf = el => S.tasks.find(x => x.id === el.dataset.id);
+    const ordOf = el => { const t = taskOf(el); return t ? (t.order || 0) : 0; };
+    const before = d.rows.slice(); before.splice(d.idx, 0, d.el);   /* 拖之前的顺序 */
+    let tidy = true;
+    for (let i = 1; i < before.length; i++) if (ordOf(before[i - 1]) >= ordOf(before[i])) { tidy = false; break; }
+    const lo = Math.min(d.idx, d.target), hi = Math.max(d.idx, d.target);
+    let range = finalRows.slice(lo, hi + 1);
+    let slots = range.map(ordOf).sort((a, b) => a - b);
+    if (!tidy) { range = finalRows; slots = range.map((el, i) => i + 1); }
     const moved = [];
-    finalRows.forEach((el, i) => {
-      const t = S.tasks.find(x => x.id === el.dataset.id);
-      if (t) { t.order = i + 1; moved.push(t.id); }
+    range.forEach((el, i) => {
+      const t = taskOf(el);
+      if (t && t.order !== slots[i]) { t.order = slots[i]; moved.push(t.id); }
     });
-    scheduleSave(moved, ["ord"]);
+    if (moved.length) scheduleSave(moved, ["ord"]);
   }
   layoutRules();
 
