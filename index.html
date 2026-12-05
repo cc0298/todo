@@ -436,6 +436,7 @@ function cancelPress() {
   clearTimeout(press.timer); press = null;
 }
 function beginPress(row, id, x, y, kind) {
+  if (document.body.classList.contains("is-dragging")) return;
   cancelPress();
   press = { row, id, startX: x, startY: y, lastY: y, kind, timer: 0 };
   if (kind === "touch") {
@@ -567,27 +568,61 @@ function endDrag() {
   if (d.raf) cancelAnimationFrame(d.raf);
   dragFrame();                              /* 松手前补上最后一帧，快速拖动也不丢位置 */
   dg = null;
-  if (d.holder) d.holder.remove();
   suppressClick = true; clearTimeout(suppressTimer);
   suppressTimer = setTimeout(() => { suppressClick = false; }, 250);
-  if (!d.moved) { document.body.classList.remove("is-dragging"); render(); return; }
 
-  /* 顺序写回数据 */
-  const ids = d.rows.map(r => r.dataset.id);
-  ids.splice(d.target, 0, d.el.dataset.id);
-  ids.forEach((id, i) => { const t = S.tasks.find(x => x.id === id); if (t) t.order = i + 1; });
-  scheduleSave();
+  const list = $("list");
+  const all = [d.el, ...d.rows];
+  /* 先保存松手瞬间的真实画面，包括尚在让位动画中的行。 */
+  const before = new Map(all.map(el => [el, el.getBoundingClientRect().top]));
+  const raisedBg = getComputedStyle(d.el).backgroundColor;
+  const raisedShadow = getComputedStyle(d.el).boxShadow;
+  all.forEach(el => { el.style.transition = "none"; });
 
-  /* 其他行收回原位，被拖行平滑落位后再统一渲染。 */
-  d.rows.forEach(r => { r.style.transition = "transform .18s ease"; r.style.transform = "translateY(0px)"; });
-  const dy = (d.target - d.idx) * d.h;
-  d.el.style.transition = "transform .18s ease, box-shadow .18s ease";
-  d.el.style.transform = "translateY(" + dy + "px)";
-  d.el.style.boxShadow = "none";
-  setTimeout(() => {
+  /* 立即把同一批元素排成最终顺序，不再延时整页 render。 */
+  if (d.holder) d.holder.remove();
+  d.el.classList.remove("lift");
+  d.el.style.width = d.el.style.left = d.el.style.top = "";
+  d.el.style.transform = d.el.style.boxShadow = "";
+  d.rows.forEach(el => { el.style.transform = ""; });
+  const finalRows = d.rows.slice();
+  finalRows.splice(d.target, 0, d.el);
+  finalRows.forEach(el => list.appendChild(el));
+
+  if (d.moved) {
+    finalRows.forEach((el, i) => {
+      const t = S.tasks.find(x => x.id === el.dataset.id);
+      if (t) t.order = i + 1;
+    });
+    scheduleSave();
+  }
+  layoutRules();
+
+  /* FLIP 落位：从松手时的位置滑到已经排好的最终位置。
+     动画结束后底层样式本来就在终点，取消动画也不会闪或跳。 */
+  const animations = [];
+  const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 170;
+  all.forEach(el => {
+    const delta = before.get(el) - el.getBoundingClientRect().top;
+    if (!d.moved || !el.animate || (Math.abs(delta) < 0.1 && el !== d.el)) return;
+    const from = { transform: "translateY(" + delta + "px)" };
+    const to = { transform: "translateY(0px)" };
+    if (el === d.el) {
+      from.backgroundColor = raisedBg; from.boxShadow = raisedShadow;
+      const cs = getComputedStyle(el);
+      to.backgroundColor = cs.backgroundColor; to.boxShadow = cs.boxShadow;
+    }
+    animations.push(el.animate([from, to], {
+      duration, easing: "cubic-bezier(.2,.8,.2,1)", fill: "both"
+    }));
+  });
+  const finish = () => {
+    animations.forEach(a => a.cancel());
+    all.forEach(el => { el.style.transition = ""; });
     document.body.classList.remove("is-dragging");
-    render();
-  }, 190);
+  };
+  if (animations.length) Promise.all(animations.map(a => a.finished)).then(finish, finish);
+  else finish();
 }
 
 /* ============ 事件 ============ */
