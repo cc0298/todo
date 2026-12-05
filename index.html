@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="32">
+<meta name="app-ver" content="33">
 <title>我的待办</title>
 <style>
 :root {
@@ -412,7 +412,7 @@ function signOut(silent) {
     $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
   }
   S = { v: 3, tasks: [] };
-  gone = {}; suspectGone = {}; reconTryAt = 0; reconAgainAt = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
+  gone = {}; suspectGone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   localSave(); clearMaps();
   try {                                   /* 旧版"自动备份"留下的记号，一并清掉 */
     localStorage.removeItem("todo.ab");
@@ -614,8 +614,7 @@ async function pullChanges() {
 }
 
 /* ---------- 一次完整的同步：先传本机改的，再拿云端变的；到点了再跟云端对一次账 ----------
-   recon：false = 到点才对账（登录后、每 6 小时）；"stale" = 云端条数变少了，隔 60 秒以上就对一次；
-          true = 立刻对（上一轮对账发现有"疑似被彻底删掉"的，15 秒后再确认一次） */
+   recon：false = 到点才对账（登录后、每 1 小时）；"stale" = 云端条数变少了，最快 3 秒就对一次 */
 async function syncNow(recon) {
   if (!signedIn) return;
   if (syncing) { syncAgain = true; return; }
@@ -630,10 +629,10 @@ async function syncNow(recon) {
     if (gen !== authGen) return;
     let rc = null;
     const uiBusy = document.body.classList.contains("is-dragging") || detailId !== null;
-    /* 到点对账（或被点名立刻对账，且上次失败后已经歇够了 15 秒） */
-    if (!uiBusy && (recon === true ? Date.now() >= reconTryAt : reconcileDue(recon === "stale"))) {
+    if (!uiBusy && reconcileDue(recon === "stale")) {
       rc = await reconcile();
       if (gen !== authGen) return;
+      if (rc) { if (rc.removed || rc.updated) reconIdle = 0; else if (recon === "stale") reconIdle++; }
     }
     if (got || sent || took || goneN || (rc && (rc.removed || rc.updated))) {
       localSave();
@@ -641,16 +640,16 @@ async function syncNow(recon) {
       if (got || sent) blinkDot();                      /* 只要跟云端有来有往（传上去 / 拿回来）就闪一下 */
     }
     setSync("on", "已同步到云端");
-    if (goneN) toast("有 " + goneN + " 条在云端已经被彻底删除（回收站被清空了），本机也去掉了", null, 6000);
-    else if (took) toast("有 " + took + " 条云端已经有了，以云端为准", null, 5000);
-    if (rc && rc.removed) toast("已和云端对账：去掉了 " + rc.removed + " 条云端早已删除的", null, 5000);
+    if (goneN) toast("已清掉 " + goneN + " 条（云端已删）", null, 4000);
+    else if (took) toast(took + " 条以云端为准", null, 4000);
+    if (rc && rc.removed) toast("已清掉 " + rc.removed + " 条（云端已删）", null, 4000);
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
     syncFailed("未同步 · 数据在本机", true);
   }
   finally {
     syncing = false;
-    if (syncAgain) { syncAgain = false; setTimeout(syncNow, 60); }
+    if (syncAgain) { syncAgain = false; setTimeout(syncNow, 20); }
   }
 }
 /* ============ 对账：隔一段时间，把"云端到底有哪几条"跟本机逐条对一遍 ============
@@ -659,18 +658,19 @@ async function syncNow(recon) {
    于是别的设备上还留着那条"鬼影"，一碰就出事。对账就是专门补这个窟窿的。
    只读云端、只动本机，绝不往云端写任何东西。 */
 const RECON_KEY = "todo.recon";                   /* 上次对账是什么时候 */
-const RECON_MS = 6 * 3600 * 1000;                 /* 平时：每 6 小时对一次（登录后必定先对一次） */
-const RECON_SOON = 60 * 1000;                     /* 云端条数变少了：最快 60 秒对一次 */
+const RECON_MS = 3600 * 1000;                     /* 平时：每 1 小时对一次（登录后必定先对一次） */
+const RECON_SOON = 3 * 1000;                      /* 云端条数变少了：最快 3 秒对一次 */
 const RECON_PAGE = 1000;                          /* 名单一页拉 1000 行 */
-const RECON_GAP = 15 * 1000;                      /* "疑似被彻底删掉"要隔 15 秒、再读一次名单确认，才真的从本机去掉 */
-let reconTryAt = 0;                               /* 上次对账没做成：15 秒内不再试 */
-let reconAgainAt = 0;                             /* 有条目等着二次确认：到这个时间点再对一次 */
-let suspectGone = {};                             /* 第一次对账发现"云端名单里没有"的条目 { id: 发现的时间 } */
+const RECON_RETRY = 3 * 1000;                     /* 这次对账没做成（多半是网不好）：3 秒后再试 */
+const RECON_IDLE = 60 * 1000;                     /* 连着两轮白对（什么都没改）：退到 60 秒一次，别空转烧流量 */
+let reconTryAt = 0;                               /* 这个时间点之前不对账（上次没做成） */
+let reconIdle = 0;                                /* 连续几轮对账什么都没做成 */
+let suspectGone = {};                             /* 留着：万一别处要用 */
 function reconcileDue(soon) {
   if (Date.now() < reconTryAt) return false;
   let last = 0;
   try { last = Number(localStorage.getItem(RECON_KEY)) || 0; } catch (e) {}
-  return Date.now() - last >= (soon ? RECON_SOON : RECON_MS);
+  return Date.now() - last >= (soon ? (reconIdle >= 2 ? RECON_IDLE : RECON_SOON) : RECON_MS);
 }
 /* 跟 api() 一样发请求，但把"云端一共数出多少行"（响应头里的 Content-Range）一起带回来 */
 async function apiRange(path) {
@@ -712,7 +712,8 @@ async function fetchIdPages() {
 }
 /* 对账本身（只在本机上改，不往云端写）：
      · 云端有、本机没有（或两边版本号不一样）→ 把云端这一条拿回来，以云端为准；
-     · 本机有、云端名单里没有 → 先记"疑似"，隔 15 秒再读一次名单、确认确实没有，才从本机去掉；
+     · 本机有、云端名单里没有 → 立刻再读一遍名单，两遍都确认没有，才从本机去掉
+       （中间不歇：隔得越短，别的设备越来不及插东西，反而更稳）；
      · 名单里已经没有的"我删过了"的记号 → 清掉，本机抽屉不会越攒越多。
    保险 ②：本机还有没传上去的改动的条目一律跳过 —— 它在不在云端，要等传完才知道。 */
 async function reconcile() {
@@ -726,7 +727,7 @@ async function reconcile() {
     const localIds = new Set(S.tasks.map(x => x.id));
     let removed = 0, updated = 0, cleaned = 0;
     const want = [];                               /* 要把整条拿回来的 */
-    for (const id in suspectGone) if (!localIds.has(id)) delete suspectGone[id];
+    const suspect = [];                            /* 第一遍名单里没有的：马上再读一遍确认 */
     for (const t of S.tasks.slice()) {
       const c = cloud[t.id];
       if (!c) {
@@ -734,13 +735,9 @@ async function reconcile() {
         if (base[t.id] === undefined) {             /* 云端从来没确认过这条 = 它不是"被删了"，是"还没传上去" → 传上去，绝不当成鬼影删掉 */
           scheduleSave(t.id); continue;
         }
-        if (!list.complete) continue;              /* 名单没拉全：只补不删 */
-        const first = suspectGone[t.id];
-        if (first && Date.now() - first >= RECON_GAP) { forgetTask(t.id); removed++; }
-        else if (!first) suspectGone[t.id] = Date.now();      /* 第一次发现：先记下，不删 */
+        if (list.complete) suspect.push(t.id);      /* 名单没拉全时这里不记：只补不删 */
         continue;
       }
-      delete suspectGone[t.id];                    /* 云端有它：解除怀疑 */
       if (dirty[t.id]) continue;
       if (base[t.id] === c.rev && !tomb[t.id]) continue;      /* 版本号对得上：两边一致，不用动 */
       want.push(t.id);
@@ -765,12 +762,21 @@ async function reconcile() {
       if (gen !== authGen) return null;
       for (const r of rows || []) if (applyRow(r, true)) updated++;
     }
+    if (suspect.length) {                          /* 疑似被彻底删掉：立刻再读一遍名单，两遍都确认没有才删 */
+      const again = await fetchIdPages();
+      if (gen !== authGen) return null;
+      const has = {};
+      for (const r of again.rows) has[r.id] = 1;
+      for (const id of suspect) {
+        if (has[id] || !again.complete || dirty[id] || base[id] === undefined) continue;   /* 第二遍里有了 / 没拉全 / 刚有改动：不删 */
+        forgetTask(id); removed++;
+      }
+    }
     if (removed || updated || cleaned) saveMaps();
-    reconAgainAt = Object.keys(suspectGone).length ? Date.now() + RECON_GAP : 0;
     return { removed: removed, updated: updated };
   } catch (e) {
     if (gen !== authGen) throw e;
-    reconTryAt = Date.now() + 15000;              /* 这次对账没做成（多半是网不好）：15 秒后再试，本机什么都没动 */
+    reconTryAt = Date.now() + RECON_RETRY;         /* 这次没做成：3 秒后再试，本机什么都没动 */
     throw e;                                       /* 让外层按"同步失败"处理 */
   }
 }
@@ -799,7 +805,7 @@ function scheduleSave(ids, fields) {
   });
   saveMaps();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(syncNow, 400);
+  saveTimer = setTimeout(syncNow, 200);
 }
 function blinkDot() {
   const b = $("btnMore");
@@ -845,7 +851,7 @@ function syncFailed(msg, quiet) {
 }
 
 /* ============ 定时看一眼云端：变了就把变的那几条拿回来 ============ */
-const POLL_MS = 2000;
+const POLL_MS = 1000;
 /* 只问"最新版本号 + 总条数"两个数（很小的一个请求）；跟上次不一样才去拿数据 */
 async function cloudHead() {
   const s = await keepFresh(); if (!s) throw new Error("未登录");
@@ -864,12 +870,15 @@ async function cloudHead() {
   const cnt = cr ? Number(cr.split("/")[1]) : null;
   return { maxRev: maxRev, cnt: isFinite(cnt) ? cnt : null };
 }
+let tickN = 0, idleTicks = 0;                    /* 云端一直没变化时：查的频率自动降到 3 秒一次（省流量），一有变化立刻回到 1 秒 */
 async function syncTick() {
   if (!signedIn || syncing) return;
   if (document.visibilityState !== "visible") return;
   if (document.body.classList.contains("is-dragging")) return;      /* 正在拖动排序 */
   if (detailId !== null) return;                                   /* 二级页面开着：先别动列表 */
   refreshDot();                                                    /* 每轮都把圆点摆对，网络状态变了马上反映 */
+  tickN++;
+  if (idleTicks > 20 && tickN % 3) return;                         /* 20 秒没变化了：每 3 轮才真查一次 */
   if (hasUnsent()) { syncNow(); return; }                          /* 有没传上去的，直接传 */
   try {
     const h = await cloudHead();
@@ -883,10 +892,10 @@ async function syncTick() {
     const stale = h.cnt !== null && h.cnt < Object.keys(base).length;
     if (h.cnt !== null) cntSeen = h.cnt;
     saveMaps();
+    idleTicks = (changed || stale) ? 0 : idleTicks + 1;
     /* 正在拖动排序、或二级页面开着：列表现在不能动，对账先不跑（保险 ④） */
     const uiBusy = document.body.classList.contains("is-dragging") || detailId !== null;
     if (changed) syncNow(stale ? "stale" : false);
-    else if (!uiBusy && reconAgainAt && Date.now() >= reconAgainAt) syncNow(true);   /* 有等着二次确认的：到点再对一次 */
     else if (!uiBusy && ((stale && reconcileDue(true)) || reconcileDue(false))) syncNow(stale ? "stale" : false);
     else if (syncErr) setSync("on", "已同步到云端");               /* 网络回来了，红点灭掉 */
   } catch (e) {
@@ -1019,7 +1028,7 @@ function remove(id) {
   toast("已删除", () => {
     if (needLogin()) return;                     /* 这时候已经退出登录了：撤不回来，也不许改 */
     if (gone[id]) {                              /* 这 2 秒里云端说了：这一行已经被彻底删掉了 —— 不插回去 */
-      toast("这条在云端已经被彻底删除（回收站被清空了），撤不回来", null, 4000); return;
+      toast("这条云端已删，撤不回", null, 3000); return;
     }
     if (!one || S.tasks.some(x => x.id === id)) return;   /* 这 2 秒里它已经被放回来了：别重复加 */
     S.tasks.splice(Math.min(at, S.tasks.length), 0, one);  /* 只把这一条放回原位，别的一条都不动 */
@@ -1086,7 +1095,7 @@ function closeDetail() {
    刚打开不到 0.45 秒时点空白处不算关（防止手快连点两下，刚打开就被点没了）。 */
 $("dtText").addEventListener("input", () => {
   sizeDetailText();
-  clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500);
+  clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 250);
 });
 $("dtText").addEventListener("focus", () => { if ($("dtText").readOnly) $("dtText").blur(); });
 ["mousedown", "touchend", "click"].forEach(ev => $("dtText").addEventListener(ev, unlockDetailText));
@@ -1570,10 +1579,10 @@ async function maybePurge() {
   if (!signedIn || !session) return;
   let last = 0;
   try { last = Number(localStorage.getItem(PURGE_KEY)) || 0; } catch (e) {}
-  if (Date.now() - last < 6 * 3600 * 1000) return;      /* 6 小时内不重复查 */
+  if (Date.now() - last < 1 * 3600 * 1000) return;      /* 1 小时内不重复查 */
   await purgeOld(true);
 }
-setInterval(maybePurge, 10 * 60 * 1000);
+setInterval(maybePurge, 5 * 60 * 1000);
 $("btnBin").onclick = openBin;
 $("binClose").onclick = closeBin;
 $("binEmpty").onclick = emptyBin;
@@ -1600,7 +1609,7 @@ async function checkVersion() {
     }
   } catch (e) {} finally { verChecking = false; }
 }
-setInterval(checkVersion, 90 * 1000);
+setInterval(checkVersion, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkVersion(); });
 
 $("btnLogout").onclick = () => {
