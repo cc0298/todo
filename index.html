@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="17">
+<meta name="app-ver" content="18">
 <title>我的待办</title>
 <style>
 :root {
@@ -766,8 +766,16 @@ function openDetail(id) {
   $("dtState").textContent = t.done ? "已完成" : "未完成";
   $("dtDone").textContent = t.done ? fullDate(t.doneAt) : "—";
   $("detail").classList.remove("hide");
+  lockDetailText();                            /* 默认只是"看"：不给光标、不弹输入法 */
   sizeDetailText();
-  /* 不自动选中文字、不自动跳进输入框：想改哪儿自己点哪儿，免得一打字整段没了 */
+}
+/* 默认只是"看"：文字框先锁成只读并失焦，所以不会闪光标、不会弹输入法。
+   只有自己点一下文字框，才解锁成可编辑。打开后 0.45 秒内的点击不算
+   （防止双击/连点的第二下正好落在刚弹出来的文字框上）。 */
+function lockDetailText() { const ta = $("dtText"); ta.readOnly = true; ta.blur(); }
+function unlockDetailText() {
+  if (Date.now() - detailAt < 450) return;
+  const ta = $("dtText"); ta.readOnly = false; ta.focus();
 }
 function saveDetailText() {                    /* 把框里的文字存回这条待办 */
   const t = S.tasks.find(x => x.id === detailId); if (!t) return null;
@@ -788,6 +796,8 @@ $("dtText").addEventListener("input", () => {
   sizeDetailText();
   clearTimeout(dtTimer); dtTimer = setTimeout(saveDetailText, 500);
 });
+$("dtText").addEventListener("focus", () => { if ($("dtText").readOnly) $("dtText").blur(); });
+["mousedown", "touchend", "click"].forEach(ev => $("dtText").addEventListener(ev, unlockDetailText));
 $("dtClose").addEventListener("click", closeDetail);       /* 右上角的 × */
 window.addEventListener("resize", () => { if (detailId !== null) sizeDetailText(); });
 $("detail").addEventListener("click", (e) => {
@@ -1036,6 +1046,7 @@ $("list").addEventListener("touchend", (e) => {
   const row = e.target.closest(".row"); if (!row) return;
   if (e.target.closest("button")) return;      /* 勾选框和删除键不算 */
   openDetail(row.dataset.id);
+  e.preventDefault();                          /* 别让浏览器再补一个 click，正好落到刚弹出来的文字框上 */
 });
 
 $("seg").onclick = (e) => {
