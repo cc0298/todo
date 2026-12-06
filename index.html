@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="39">
+<meta name="app-ver" content="40">
 <title>我的待办</title>
 <style>
 :root {
@@ -199,8 +199,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .toast { display: flex; align-items: center; gap: 14px; pointer-events: auto;
          background: #2b3040; color: #fff; padding: 10px 18px; border-radius: 4px; font-size: 14px;
          box-shadow: 0 6px 20px rgba(15,22,60,.28); animation: tin .2s ease-out; }
-.toast.bad { background: #e5484d; }    /* 失败：红底，一眼看出出事了 */
-.toast.good { background: #1a9e5b; }   /* 同步成功：绿底 */
+.toast.bad { background: #e5484d; }    /* 失败或需要操作：红底 */
+.toast.good { background: #1a9e5b; }   /* 办好了：绿底 */
 @keyframes tin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes pin { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
@@ -255,7 +255,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
   <div class="dlg hide" id="dlg">
     <form class="dlg-box" id="dlgForm">
-      <div class="dlg-title">登录云端同步</div>
+      <div class="dlg-title">登录</div>
       <input id="dlgEmail" type="email" placeholder="邮箱" autocomplete="username" required>
       <input id="dlgPass" type="password" placeholder="密码" autocomplete="current-password" required>
       <div class="dlg-msg" id="dlgMsg"></div>
@@ -281,7 +281,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="dlg hide" id="bin">
     <div class="dlg-box bin-box">
       <div class="dlg-title" id="binTitle">最近删除</div>
-      <div class="bin-note">删掉超过 30 天的会自动彻底删除</div>
+      <div class="bin-note">超过 30 天自动彻底删除</div>
       <div class="bin-list" id="binList"></div>
       <div class="dlg-msg" id="binMsg"></div>
       <div class="dlg-btns">
@@ -427,7 +427,7 @@ function signOut(silent) {
   render();
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (!silent) toast("已退出登录，本机待办已清空");
+  if (!silent) toast("已退出，本机已清空");
 }
 /* 令牌快过期时自动续期，不用重新登录 */
 async function keepFresh() {
@@ -697,8 +697,8 @@ async function syncNow(recon) {
       if (got || sent) blinkDot();                      /* 只要跟云端有来有往（传上去 / 拿回来）就闪一下 */
     }
     setSync("on", "已同步到云端");
-    if (goneN) toast("已清掉 " + goneN + " 条（云端已删）", 4000);
-    if (rc && rc.removed) toast("已清掉 " + rc.removed + " 条（云端已删）", 4000);
+    if (goneN) toast("云端已删，清掉 " + goneN + " 条", 4000);
+    if (rc && rc.removed) toast("云端已删，清掉 " + rc.removed + " 条", 4000);
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
     syncFailed("未同步 · 数据在本机");
@@ -905,7 +905,7 @@ function setSync(state, text) {
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
     syncErr = false;
-    if (long) toast("同步成功", 4000, "good");
+    if (long) toast("同步已恢复", 4000, "good");
   }
   refreshDot();
 }
@@ -1480,9 +1480,9 @@ function downloadBackup() {
 /* ============ 手动备份：点一下，把本机现在的待办存成一个文件到"下载"文件夹 ============ */
 $("btnBackup").onclick = () => {
   $("menu").classList.add("hide");
-  if (!S.tasks.length) { toast("本机现在没有待办可备份", 3000); return; }
+  if (!S.tasks.length) { toast("没有待办可备份", 3000); return; }
   downloadBackup();
-  toast("已备份到下载文件夹", 3000, "good");
+  toast("备份已下载", 3000, "good");
 };
 
 /* ============ 最近删除 ============
@@ -1520,13 +1520,13 @@ async function loadBin() {
 }
 function renderBin() {
   const box = $("binList"); box.innerHTML = "";
-  $("binTitle").textContent = "最近删除（" + binRows.length + " 条" + (binTrunc ? "，太多了没读全" : "") + "）";
+  $("binTitle").textContent = "最近删除（" + binRows.length + " 条" + (binTrunc ? "，未读全" : "") + "）";
   const eb = $("binEmpty");
   eb.disabled = !binRows.length;
   if (!binArm) { eb.textContent = "清空最近删除"; eb.classList.remove("arm"); }
   if (!binRows.length) {
     const d = document.createElement("div");
-    d.className = "bin-none"; d.textContent = "最近删除是空的";
+    d.className = "bin-none"; d.textContent = "暂无删除";
     box.appendChild(d); return;
   }
   for (const r of binRows) {
@@ -1569,7 +1569,7 @@ async function openBin() {
   } catch (e) {
     if (my !== binSeq) return;
     binRows = [];
-    $("binMsg").textContent = "没读全（" + (e.message || "网络不好") + "），点这里重试";
+    $("binMsg").textContent = "读取失败，点这里重试";
     $("binMsg").style.cursor = "pointer";
     $("binMsg").onclick = () => { openBin(); };
   }
@@ -1597,7 +1597,9 @@ async function restoreRow(id) {
     } else {
       await loadBin();                        /* 云端已经没这条了（比如刚被清掉）：重新读一遍 */
     }
-  } catch (e) { toast(e.message || "恢复失败", 4000, "bad"); }
+  } catch (e) {
+    toast(e.message === "登录已过期，请重新登录" ? "请重新登录" : "恢复失败，请重试", 4000, "bad");
+  }
   finally { binBusy = false; renderBin(); }
 }
 /* 彻底删除：一次请求删一批（不再一条一条删，快得多）。
@@ -1641,8 +1643,11 @@ async function emptyBin() {
     saveMaps(); localSave();
     if (!document.body.classList.contains("is-dragging")) render();   /* 万一列表里还留着已经被清掉的条目，也一起刷掉 */
     binRows = [];
-    toast(n ? "已彻底删除 " + n + " 条" : "没有可删的（别的设备已经恢复或清掉了）", 3000, "good");
-  } catch (e) { toast(e.message || "删除失败", 4000, "bad"); }
+    if (n) toast("已彻底删除 " + n + " 条", 3000, "good");
+    else toast("没有可删的", 3000);
+  } catch (e) {
+    toast(e.message === "登录已过期，请重新登录" ? "请重新登录" : "删除失败，请重试", 4000, "bad");
+  }
   finally {
     binBusy = false;
     try { await loadBin(); } catch (e) {}
@@ -1708,7 +1713,7 @@ async function checkVersion() {
     if (!r.ok) return;
     const m = (await r.text()).match(/name="app-ver" content="(\d+)"/);
     if (m && m[1] !== APP_VER) {
-      toast("网页已更新，正在换新…", 2000, "good");
+      toast("正在更新…", 2000);
       setTimeout(() => location.reload(), 1200);
     }
   } catch (e) {} finally { verChecking = false; }
@@ -1739,10 +1744,12 @@ $("dlgForm").onsubmit = async (e) => {
     await signIn(email, pass);
     closeLogin();
     await syncNow();
-    toast("登录成功");
+    toast("登录成功", 2500, "good");
     maybePurge();
   } catch (err) {
-    $("dlgMsg").textContent = err.message || "登录失败";
+    $("dlgMsg").textContent = err.status === 400 ? "邮箱或密码不对" :
+      err.status === 429 ? "操作太频繁，稍后再试" :
+      err.status ? "登录失败，请稍后重试" : "网络不通，请检查网络";
   } finally { $("dlgOk").disabled = false; }
 };
 
