@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b6cf9">
-<meta name="app-ver" content="38">
+<meta name="app-ver" content="39">
 <title>我的待办</title>
 <style>
 :root {
@@ -80,7 +80,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
         background: #fff; border-radius: 6px;
         box-shadow: 0 6px 24px rgba(20,30,80,.24);
         animation: pin .14s cubic-bezier(.2,.8,.2,1); }
-.m-div { height: 1px; background: #eef0f5; margin: 6px 8px; }
 .menu button { display: flex; align-items: center; gap: 11px; width: 100%; height: 38px;
                padding: 0 12px; border-radius: 4px; font-size: 13.5px; color: var(--text);
                text-align: left; transition: background .14s; }
@@ -91,7 +90,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
              display: grid; place-items: center; }
 .menu .led::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c3cadb; }
 .menu .led.on::before { background: #34c77b; }
-.menu .led.err::before, .menu .led.no::before { background: #ef5b5b; }
+.menu .led.err::before { background: #ef5b5b; }
 
 /* ---------- 登录框 ---------- */
 .dlg { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
@@ -200,8 +199,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .toast { display: flex; align-items: center; gap: 14px; pointer-events: auto;
          background: #2b3040; color: #fff; padding: 10px 18px; border-radius: 4px; font-size: 14px;
          box-shadow: 0 6px 20px rgba(15,22,60,.28); animation: tin .2s ease-out; }
-.toast button { color: #b3beff; font-weight: 600; font-size: 14px; }
-.toast.bad { background: #e5484d; }    /* 同步失败：红底，一眼看出出事了 */
+.toast.bad { background: #e5484d; }    /* 失败：红底，一眼看出出事了 */
 .toast.good { background: #1a9e5b; }   /* 同步成功：绿底 */
 @keyframes tin { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes pin { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
@@ -331,7 +329,6 @@ function localLoad() {
 function localSave() { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (e) {} }
 
 /* ============ 云端（Supabase）：一条待办一行，改哪条传哪条 ============ */
-const OLD_TABLE = "todo_data";      /* 老表：整包存一份，留着当备份，不再往里写 */
 const AUTH_KEY  = "todo.auth";
 const DIRTY_KEY = "todo.dirty";     /* 本机改了还没传上去的条目 { id: 1 } */
 const BASE_KEY  = "todo.base";      /* 每条待办上次在云端是第几版 { id: rev } */
@@ -418,7 +415,7 @@ function signOut(silent) {
     $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
   }
   S = { v: 3, tasks: [] };
-  gone = {}; suspectGone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
+  gone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   localSave(); clearMaps();
   try {                                   /* 旧版"自动备份"留下的记号，一并清掉 */
     localStorage.removeItem("todo.ab");
@@ -522,7 +519,7 @@ let pushing = false;
 async function pushDirty() {
   const t0 = Date.now();
   while (pushing && Date.now() - t0 < 30000) await new Promise(r => setTimeout(r, 20));
-  if (pushing) return { took: 0, sent: 0, gone: 0 };    /* 等太久了（多半是网特别慢）：这轮先不传，记号都还在，下一轮接着传 */
+  if (pushing) return { sent: 0, gone: 0 };           /* 等太久了（多半是网特别慢）：这轮先不传，记号都还在，下一轮接着传 */
   pushing = true;
   try { return await pushDirtyOnce(); }
   finally { pushing = false; }
@@ -548,7 +545,6 @@ async function pushDirtyOnce() {
     if (!changed) delete dirty[id];
     return true;
   };
-  let took = 0;                                   /* 云端已经有同名条目、以云端为准的条数 */
   let sent = 0;                                   /* 这次真的传到云端的条数（传成功才闪灯） */
   let goneN = 0;                                  /* 云端亲口确认"已经彻底没有了"、本机也跟着去掉的条数 */
   const dels = [];                                /* 本机删掉、要告诉云端的：攒起来一批一起传（删 20 条也只发 1 个请求） */
@@ -636,7 +632,7 @@ async function pushDirtyOnce() {
     }
   }
   saveMaps();
-  return { took: took, sent: sent, gone: goneN };
+  return { sent: sent, gone: goneN };
 }
 /* 云端亲口确认"这一行已经彻底没有了"（多半是别的设备清空了最近删除）：
    本机这条也去掉，并记下来 —— 这次运行期间绝不把它插回云端。
@@ -651,8 +647,8 @@ function dropLocalGone(id) {
 function forgetTask(id) {
   const i = S.tasks.findIndex(x => x.id === id);
   if (i >= 0) S.tasks.splice(i, 1);
-  delete dirty[id]; delete tomb[id]; delete base[id]; delete suspectGone[id];
-  if (detailId === id) closeDetail(false);
+  delete dirty[id]; delete tomb[id]; delete base[id];
+  if (detailId === id) closeDetail();
   if (armId === id) { armId = null; clearTimeout(armTimer); }
 }
 
@@ -685,7 +681,7 @@ async function syncNow(recon) {
     firstRun();
     const res = await pushDirty();
     if (gen !== authGen) return;                  /* 中途退出登录了：别再往本机写 */
-    const took = res.took, sent = res.sent, goneN = res.gone || 0;
+    const sent = res.sent, goneN = res.gone || 0;
     const got = await pullChanges();
     if (gen !== authGen) return;
     let rc = null;
@@ -695,18 +691,17 @@ async function syncNow(recon) {
       if (gen !== authGen) return;
       if (rc) { if (rc.removed || rc.updated) reconIdle = 0; else if (recon === "stale") reconIdle++; }
     }
-    if (got || sent || took || goneN || (rc && (rc.removed || rc.updated))) {
+    if (got || sent || goneN || (rc && (rc.removed || rc.updated))) {
       localSave();
       if (!document.body.classList.contains("is-dragging")) render();
       if (got || sent) blinkDot();                      /* 只要跟云端有来有往（传上去 / 拿回来）就闪一下 */
     }
     setSync("on", "已同步到云端");
-    if (goneN) toast("已清掉 " + goneN + " 条（云端已删）", null, 4000);
-    else if (took) toast(took + " 条以云端为准", null, 4000);
-    if (rc && rc.removed) toast("已清掉 " + rc.removed + " 条（云端已删）", null, 4000);
+    if (goneN) toast("已清掉 " + goneN + " 条（云端已删）", 4000);
+    if (rc && rc.removed) toast("已清掉 " + rc.removed + " 条（云端已删）", 4000);
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
-    syncFailed("未同步 · 数据在本机", true);
+    syncFailed("未同步 · 数据在本机");
   }
   finally {
     syncing = false;
@@ -727,7 +722,6 @@ const RECON_RETRY = 3 * 1000;                     /* 这次对账没做成（多
 const RECON_IDLE = 60 * 1000;                     /* 连着两轮白对（什么都没改）：退到 60 秒一次，别空转烧流量 */
 let reconTryAt = 0;                               /* 这个时间点之前不对账（上次没做成） */
 let reconIdle = 0;                                /* 连续几轮对账什么都没做成 */
-let suspectGone = {};                             /* 留着：万一别处要用 */
 function reconcileDue(soon) {
   if (Date.now() < reconTryAt) return false;
   let last = 0;
@@ -904,14 +898,14 @@ function blinkDot() {
   b.classList.add("blink");
   setTimeout(() => b.classList.remove("blink"), 950);
 }
-let syncWarned = false, syncErr = false, syncErrAt = 0, syncToastAt = 0;
+let syncErr = false, syncErrAt = 0;
 function setSync(state, text) {
   $("btnMore").title = text;                     /* 详细状态：鼠标放在齿轮上能看到 */
   if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
-    syncErr = false; syncWarned = false;
-    if (long) toast("同步成功", null, 4000, "good");
+    syncErr = false;
+    if (long) toast("同步成功", 4000, "good");
   }
   refreshDot();
 }
@@ -932,13 +926,8 @@ function refreshAuthDot() {
     inp.placeholder = !signedIn ? "登录后才能添加任务" : (ui.view === "long" ? "添加长期任务" : "添加任务");
   }
 }
-function syncFailed(msg, quiet) {
+function syncFailed(msg) {
   setSync("err", msg);
-  const now = Date.now();
-  if (!quiet && !syncWarned && now - syncToastAt > 60000) {   /* 一次故障只弹一次，一分钟内不重复弹 */
-    syncWarned = true; syncToastAt = now;
-    toast("同步失败", null, 5000, "bad");
-  }
 }
 
 /* ============ 定时看一眼云端：变了就把变的那几条拿回来 ============ */
@@ -992,7 +981,7 @@ async function syncTick() {
     else if (syncErr) setSync("on", "已同步到云端");               /* 网络回来了，红点灭掉 */
   } catch (e) {
     if (!signedIn) return;                        /* 退出登录引起的作废，不算网络异常 */
-    syncFailed("网络异常 · 数据在本机", true);
+    syncFailed("网络异常 · 数据在本机");
   }
 }
 setInterval(syncTick, POLL_MS);
@@ -1007,7 +996,7 @@ window.addEventListener("pageshow", (e) => {
   if (!loadSession() && (signedIn || S.tasks.length)) signOut(true);
 });
 /* 网络一断就亮红点，不等你动手；网络一回来立刻同步一次，快点变绿 */
-window.addEventListener("offline", () => { syncFailed("网络已断开 · 数据在本机", true); });
+window.addEventListener("offline", () => { syncFailed("网络已断开 · 数据在本机"); });
 window.addEventListener("online", () => {
   refreshDot();
   if (!signedIn) { syncErr = false; setSync("no", "点这里登录，登录后自动同步"); return; }
@@ -1015,11 +1004,10 @@ window.addEventListener("online", () => {
 });
 
 /* ============ 提示 ============ */
-function toast(msg, undo, ms, kind) {
+function toast(msg, ms, kind) {
   const el = document.createElement("div");
   el.className = "toast" + (kind ? " " + kind : "");
   el.innerHTML = "<span>" + esc(msg) + "</span>";
-  if (undo) { const b = document.createElement("button"); b.textContent = "撤销"; b.onclick = () => { undo(); el.remove(); }; el.appendChild(b); }
   $("toasts").appendChild(el);
   setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .25s"; setTimeout(() => el.remove(), 260); }, ms || 3500);
 }
@@ -1422,9 +1410,8 @@ function endDrag() {
 /* 没登录 = 整页只读：点输入框、点加号、勾选、删除、拖动、点开二级页面改文字，
    统统不许动，直接弹登录框。断网没关系——登录状态存在本机，
    断网时照样算"已登录"，可以正常用。 */
-function needLogin(e) {
+function needLogin() {
   if (signedIn) return false;
-  if (e) e.preventDefault();
   openLogin();
   return true;
 }
@@ -1478,24 +1465,24 @@ document.addEventListener("click", (e) => {
 });
 
 /* ============ 备份：导出成文件，存到浏览器的"下载"文件夹 ============ */
-function backupName(withTime) {
+function backupName() {
   const d = new Date(), p = n => ("0" + n).slice(-2);
   return "todo-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
-         (withTime ? "-" + p(d.getHours()) + p(d.getMinutes()) : "") + ".json";
+         "-" + p(d.getHours()) + p(d.getMinutes()) + ".json";
 }
 function downloadBackup() {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: "application/json" }));
-  a.download = backupName(true); a.click();
+  a.download = backupName(); a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 /* ============ 手动备份：点一下，把本机现在的待办存成一个文件到"下载"文件夹 ============ */
 $("btnBackup").onclick = () => {
   $("menu").classList.add("hide");
-  if (!S.tasks.length) { toast("本机现在没有待办可备份", null, 3000); return; }
+  if (!S.tasks.length) { toast("本机现在没有待办可备份", 3000); return; }
   downloadBackup();
-  toast("已备份到下载文件夹", null, 3000, "good");
+  toast("已备份到下载文件夹", 3000, "good");
 };
 
 /* ============ 最近删除 ============
@@ -1574,7 +1561,7 @@ async function openBin() {
     for (let i = 0; syncing && i < 400; i++) await new Promise(r => setTimeout(r, 50));   /* 正在同步：等它跑完 */
     if (hasUnsent()) { await pushDirty(); saveMaps(); }
     if (my !== binSeq) return;
-    await purgeOld(true);                         /* 顺手把超过 30 天的清掉 */
+    await purgeOld();                         /* 顺手把超过 30 天的清掉 */
     await loadBin();
     if (hasUnsent()) { await pushDirty(); saveMaps(); await loadBin(); }   /* 等的时候又删了几条：补传一次再读 */
     if (my !== binSeq) return;
@@ -1606,11 +1593,11 @@ async function restoreRow(id) {
       applyRow(rows[0], true);                /* 云端这一行说了算：原样放回列表 */
       saveMaps(); localSave(); render();
       binRows = binRows.filter(r => r.id !== id);
-      toast("已恢复", null, 2500, "good");
+      toast("已恢复", 2500, "good");
     } else {
       await loadBin();                        /* 云端已经没这条了（比如刚被清掉）：重新读一遍 */
     }
-  } catch (e) { toast(e.message || "恢复失败", null, 4000, "bad"); }
+  } catch (e) { toast(e.message || "恢复失败", 4000, "bad"); }
   finally { binBusy = false; renderBin(); }
 }
 /* 彻底删除：一次请求删一批（不再一条一条删，快得多）。
@@ -1654,8 +1641,8 @@ async function emptyBin() {
     saveMaps(); localSave();
     if (!document.body.classList.contains("is-dragging")) render();   /* 万一列表里还留着已经被清掉的条目，也一起刷掉 */
     binRows = [];
-    toast(n ? "已彻底删除 " + n + " 条" : "没有可删的（别的设备已经恢复或清掉了）", null, 3000, "good");
-  } catch (e) { toast(e.message || "删除失败", null, 4000, "bad"); }
+    toast(n ? "已彻底删除 " + n + " 条" : "没有可删的（别的设备已经恢复或清掉了）", 3000, "good");
+  } catch (e) { toast(e.message || "删除失败", 4000, "bad"); }
   finally {
     binBusy = false;
     try { await loadBin(); } catch (e) {}
@@ -1665,7 +1652,7 @@ async function emptyBin() {
 /* 自动清理：删掉超过 30 天的，彻底删除。
    "现在几点"问的是云端（响应头里的时间），不拿本机的钟 —— 本机日期要是被改错了，
    宁可这轮不清，也绝不把最近删除一下清光。 */
-async function purgeOld(quiet) {
+async function purgeOld() {
   if (!signedIn || !session) return 0;
   try { localStorage.setItem(PURGE_KEY, String(Date.now())); } catch (e) {}
   try {
@@ -1689,7 +1676,6 @@ async function purgeOld(quiet) {
     const n = await hardDeleteIds(old.map(x => x.id));
     saveMaps(); localSave();
     if (!document.body.classList.contains("is-dragging") && detailId === null) render();
-    if (!quiet && n) toast("最近删除自动清掉了 " + n + " 条超过 " + BIN_DAYS + " 天的", null, 4000);
     return n;
   } catch (e) { return 0; }
 }
@@ -1698,7 +1684,7 @@ async function maybePurge() {
   let last = 0;
   try { last = Number(localStorage.getItem(PURGE_KEY)) || 0; } catch (e) {}
   if (Date.now() - last < 1 * 3600 * 1000) return;      /* 1 小时内不重复查 */
-  await purgeOld(true);
+  await purgeOld();
 }
 setInterval(maybePurge, 5 * 60 * 1000);
 $("btnBin").onclick = openBin;
@@ -1722,7 +1708,7 @@ async function checkVersion() {
     if (!r.ok) return;
     const m = (await r.text()).match(/name="app-ver" content="(\d+)"/);
     if (m && m[1] !== APP_VER) {
-      toast("网页已更新，正在换新…", null, 2000, "good");
+      toast("网页已更新，正在换新…", 2000, "good");
       setTimeout(() => location.reload(), 1200);
     }
   } catch (e) {} finally { verChecking = false; }
@@ -1764,7 +1750,7 @@ document.addEventListener("keydown", (e) => {
   const typing = ["input", "textarea"].includes((e.target.tagName || "").toLowerCase());
   if (e.key === "Escape") {
     if (!$("bin").classList.contains("hide")) { closeBin(); return; }   /* 最近删除开着：Esc 关掉 */
-    if (detailId !== null) { closeDetail(false); return; }   /* 二级页面开着：Esc 关掉，不保存 */
+    if (detailId !== null) { closeDetail(); return; }          /* 二级页面开着：Esc 关掉，关前照样保存 */
     if (typing) e.target.blur();
     return;
   }
@@ -1791,7 +1777,7 @@ async function initAuth() {
     if (e && (e.status === 400 || e.status === 401)) signOut(true);
     else {
       signedIn = !!session; refreshDot(); refreshAuthDot();
-      syncFailed("暂时连不上 · 数据在本机", true);
+      syncFailed("暂时连不上 · 数据在本机");
     }
   }
 }
