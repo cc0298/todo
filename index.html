@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="78">
+<meta name="app-ver" content="79">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1354,11 +1354,12 @@ function refreshDot() {
 /* ---------- 红灯现场自动存到云端 ----------
    手机本机的记号（哪几条没传上去、删没删过、云端存没存过）在你手机里，远程看不到。
    红灯一亮就把现场写进你账号自带的备注栏（user_metadata.todoDiag），永远只留最新一条，
-   每次覆盖，正常时一个字节都不写。断网写不了，等网回来下一轮心跳自动补。 */
-let diagSig = "", diagAt = 0;
+   每次覆盖；正常时一个字节都不写，好了以后补写一条“已恢复”。断网写不了，等网回来下一轮心跳自动补。 */
+let diagSig = "", diagAt = 0, diagLast = "";
 function reportDiag(bad, reason) {
   try {
     if (!signedIn || !session || !navigator.onLine) return;
+    if (!bad && diagLast !== "bad") return;                   /* 没红过、或已经写过“已恢复”：一个字节都不写 */
     const ids = Object.keys(dirty);
     const items = ids.slice(0, 10).map(id => {
       const t = S.tasks.find(x => x.id === id);
@@ -1375,10 +1376,11 @@ function reportDiag(bad, reason) {
       dirty: items,
       taskCount: S.tasks.length
     };
-    const sig = JSON.stringify(payload);
+    /* 签名里不放时间：同样的现场只写一条，不然每秒都会写 */
+    const sig = JSON.stringify([payload.ver, payload.ok, payload.reason, payload.online, payload.dirtyCount, payload.dirty, payload.taskCount]);
     const now = Date.now();
-    if (sig === diagSig) return;                              /* 跟上次一模一样：不重复写 */
-    if (bad && now - diagAt < 60000) return;                   /* 红灯期间最多每分钟一条，别刷屏 */
+    if (sig === diagSig) return;                              /* 现场没变：不重复写 */
+    if (bad && diagLast === "bad" && now - diagAt < 60000) return;   /* 一直红着：最多每分钟一条，别刷屏 */
     diagSig = sig; diagAt = now;
     try { localStorage.setItem("todo.diag", JSON.stringify(payload)); } catch (e) {}   /* 本机也留一份，云端写不进去时还能查 */
     const meta = Object.assign({}, (session.user && session.user.user_metadata) || {}, { todoDiag: payload });
@@ -1391,6 +1393,7 @@ function reportDiag(bad, reason) {
         body: JSON.stringify({ data: meta })
       }).then(r => {
         if (!r.ok) { diagSig = ""; return null; }             /* 没写成功：允许下一轮重试 */
+        diagLast = bad ? "bad" : "ok";                        /* 记下这次的状态：同样的状态不再重复写 */
         if (session && session.user) session.user.user_metadata = meta;
         return bodyTimeout(r.text()).catch(() => "");
       });
