@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="70">
+<meta name="app-ver" content="71">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1344,7 +1344,13 @@ function refreshDot() {
     let extra = "";
     if (bad && !storeBroken && navigator.onLine && !opErr && !syncErr && hasUnsent()) {
       const ids = Object.keys(dirty);
-      extra = "（卡住 " + ids.length + " 条：" + ids.slice(0, 4).join("、") + (ids.length > 4 ? "…" : "") + "）";
+      const desc = ids.slice(0, 4).map(id => {
+        const t = S.tasks.find(x => x.id === id);
+        const label = t ? ("「" + String(t.text || "").slice(0, 10) + "」") : "已删除";
+        const flag = (t ? "在列表" : "已删") + (tomb[id] ? "·有墓碑" : "") + (base[id] !== undefined ? "·云端有过" : "·云端没有过");
+        return id + label + "（" + flag + "）";
+      });
+      extra = "（卡住 " + ids.length + " 条：" + desc.join("；") + (ids.length > 4 ? "…" : "") + "）";
     }
     wr.textContent = bad ? ("红灯原因：" + $("btnMore").title + extra) : "";
     wr.style.display = bad ? "block" : "none";
