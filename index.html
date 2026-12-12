@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="76">
+<meta name="app-ver" content="77">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1348,7 +1348,54 @@ function refreshDot() {
     wr.textContent = bad ? ("红灯原因：" + $("btnMore").title) : "";
     wr.style.display = bad ? "block" : "none";
   }
+  reportDiag(bad, $("btnMore").title);          /* 红灯时把现场悄悄存到云端，下次不用你截图 */
   refreshAuthDot();
+}
+/* ---------- 红灯现场自动存到云端 ----------
+   手机本机的记号（哪几条没传上去、删没删过、云端存没存过）在你手机里，远程看不到。
+   红灯一亮就把现场写进你账号自带的备注栏（user_metadata.todoDiag），永远只留最新一条，
+   每次覆盖，正常时一个字节都不写。断网写不了，等网回来下一轮心跳自动补。 */
+let diagSig = "", diagAt = 0;
+function reportDiag(bad, reason) {
+  try {
+    if (!signedIn || !session || !navigator.onLine) return;
+    const ids = Object.keys(dirty);
+    const items = ids.slice(0, 10).map(id => {
+      const t = S.tasks.find(x => x.id === id);
+      return { id: id, text: t ? String(t.text || "").slice(0, 40) : "", inList: !!t,
+               tomb: !!tomb[id], base: base[id] !== undefined };
+    });
+    const payload = {
+      ver: (document.querySelector('meta[name=app-ver]') || {}).content || "",
+      at: new Date().toISOString(),
+      ok: !bad,
+      reason: String(reason || "").slice(0, 120),
+      online: navigator.onLine,
+      dirtyCount: ids.length,
+      dirty: items,
+      taskCount: S.tasks.length
+    };
+    const sig = JSON.stringify(payload);
+    const now = Date.now();
+    if (sig === diagSig) return;                              /* 跟上次一模一样：不重复写 */
+    if (bad && now - diagAt < 60000) return;                   /* 红灯期间最多每分钟一条，别刷屏 */
+    diagSig = sig; diagAt = now;
+    try { localStorage.setItem("todo.diag", JSON.stringify(payload)); } catch (e) {}   /* 本机也留一份，云端写不进去时还能查 */
+    const meta = Object.assign({}, (session.user && session.user.user_metadata) || {}, { todoDiag: payload });
+    keepFresh().then(s2 => {
+      if (!s2) return null;
+      return fetchWithTimeout(SUPABASE_URL + "/auth/v1/user", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY,
+                   Authorization: "Bearer " + s2.access_token },
+        body: JSON.stringify({ data: meta })
+      }).then(r => {
+        if (!r.ok) { diagSig = ""; return null; }             /* 没写成功：允许下一轮重试 */
+        if (session && session.user) session.user.user_metadata = meta;
+        return bodyTimeout(r.text()).catch(() => "");
+      });
+    }).catch(() => { diagSig = ""; });
+  } catch (e) { diagSig = ""; }
 }
 /* 卡住的是哪几条：只在菜单打开那一刻算一次，写死在下面那个框里 ——
    不跟着每秒的心跳重算，不然内容会一闪就被覆盖掉，手机上根本来不及看。 */
