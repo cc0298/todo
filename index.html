@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="75">
+<meta name="app-ver" content="76">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1359,9 +1359,7 @@ function fillWhyDetail() {
   if (!ids.length) { d.textContent = ""; d.style.display = "none"; return; }
   const desc = ids.slice(0, 8).map(id => {
     const t = S.tasks.find(x => x.id === id);
-    const label = t ? ("「" + String(t.text || "").slice(0, 12) + "」") : "一条已经不在列表里的任务";
-    const flag = (tomb[id] ? "你删过它" : "你没删过它") + " · " + (base[id] !== undefined ? "云端存过这条" : "云端从没存过这条");
-    return label + "\n" + flag + " · 编号 " + id;
+    return t ? ("「" + String(t.text || "").slice(0, 12) + "」") : "一条已经不在列表里的任务";
   });
   d.textContent = "还有 " + ids.length + " 条改动没传到云端：\n" + desc.join("\n") + (ids.length > 8 ? "\n……还有 " + (ids.length - 8) + " 条" : "");
   d.style.display = "block";
