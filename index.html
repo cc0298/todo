@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="72">
+<meta name="app-ver" content="73">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -903,10 +903,13 @@ async function pushDirtyOnce() {
     const isTomb = !!tomb[id];
     const mask = dirty[id] || {};
     if (t && gone[id]) { forgetTask(id); continue; }             /* 云端已经说了没这条：绝不插回去（保险 ⑤） */
-    if (!t && !isTomb) { delete dirty[id]; continue; }             /* 本机已经没这条了 */
+    if (!t && !isTomb) { delete dirty[id]; dropNote("dirty", id); continue; }   /* 本机已经没这条了 */
     const haveBase = base[id] !== undefined;
     if (!t && isTomb && !haveBase) {                              /* 云端从来没有过这条：本机删掉就行 */
-      delete dirty[id]; delete tomb[id]; delete base[id]; continue;
+      delete dirty[id]; dropNote("dirty", id);
+      delete tomb[id];  dropNote("tomb", id);
+      delete base[id];  dropNote("base", id);
+      continue;
     }
     if (!t) { dels.push(id); continue; }           /* 删除：把云端那一行标成"已删"，攒到下面一批一起传 */
     const q = TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id);
@@ -1230,8 +1233,8 @@ async function reconcile() {
       wantOne(id);                                   /* 云端活着、本机列表里却没有的：补回来 */
     }
     if (list.complete) {                           /* 名单里已经没有的记号 = 那一行被彻底删了：记号清掉 */
-      for (const id in tomb) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete tomb[id]; delete base[id]; cleaned++; }
-      for (const id in base) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete base[id]; cleaned++; }
+      for (const id in tomb) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete tomb[id]; dropNote("tomb", id); delete base[id]; dropNote("base", id); cleaned++; }
+      for (const id in base) if (!cloud[id] && !dirty[id] && !localIds.has(id)) { delete base[id]; dropNote("base", id); cleaned++; }
     }
     const sel = "select=id,text,done,long,created_at,done_at,ord,deleted,rev&user_id=eq." + session.user.id + "&";
     const marks = {};
@@ -2158,7 +2161,7 @@ async function restoreRow(id) {
       method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ deleted: false })
     });
     if (rows && rows.length) {
-      delete tomb[id]; delete dirty[id];      /* 本机"这条删了"的记号作废 */
+      delete tomb[id]; dropNote("tomb", id); delete dirty[id]; dropNote("dirty", id);   /* 本机"这条删了"的记号作废 */
       applyRow(rows[0], true);                /* 云端这一行说了算：原样放回列表 */
       mergeMapsFromStore(); saveMaps(); localSave(); pendingOps = []; render();
       binRows = binRows.filter(r => r.id !== id);
