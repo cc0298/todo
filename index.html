@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="77">
+<meta name="app-ver" content="78">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1397,6 +1397,21 @@ function reportDiag(bad, reason) {
     }).catch(() => { diagSig = ""; });
   } catch (e) { diagSig = ""; }
 }
+/* 反过来：把云端记着的红灯现场拉回本机（localStorage 的 todo.diag）。
+   这样电脑上打开一下网页，诊断就落到本机文件里，不用登录、不用截图也能查。 */
+function pullDiag() {
+  try {
+    if (!session) return Promise.resolve();
+    return fetchWithTimeout(SUPABASE_URL + "/auth/v1/user", {
+      headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + session.access_token }
+    }).then(r => (r.ok ? bodyTimeout(r.json()).catch(() => null) : null)).then(u => {
+      const d = u && u.user_metadata && u.user_metadata.todoDiag;
+      if (!d) return;
+      try { localStorage.setItem("todo.diag", JSON.stringify(d)); } catch (e) {}
+      if (session && session.user) session.user.user_metadata = u.user_metadata;
+    }).catch(() => {});
+  } catch (e) { return Promise.resolve(); }
+}
 /* 卡住的是哪几条：只在菜单打开那一刻算一次，写死在下面那个框里 ——
    不跟着每秒的心跳重算，不然内容会一闪就被覆盖掉，手机上根本来不及看。 */
 function fillWhyDetail() {
@@ -2438,6 +2453,7 @@ async function initAuth() {
   if (!session) { setSync("no", "点这里登录，登录后自动同步"); return; }
   try {
     await keepFresh();
+    await pullDiag();                               /* 云端记着的红灯现场：拉到本机存一份 */
     await syncNow();
     maybePurge();                                   /* 顺手清一下最近删除里超过 30 天的 */
   } catch (e) {
