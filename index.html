@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="89">
+<meta name="app-ver" content="90">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -778,7 +778,7 @@ function applyRow(r, force) {
       if (!mine) {
         toast("这条任务在别的设备上被删除了", 5000, "bad");
         noteProblem(oldText ? "「" + shortText(oldText) + "」在别的设备上被删除了" : "一条任务在别的设备上被删除了",
-          "你当时正开着它的详情页，所以页面关掉了。删错了可以去齿轮里的「最近删除」恢复。");
+          "你当时正开着这条任务的详情页，所以页面关掉了。删错了可以去齿轮里的「最近删除」恢复。");
       }
     }
     tomb[r.id] = 1; base[r.id] = r.rev; delete dirty[r.id]; dropNote("dirty", r.id);
@@ -1350,8 +1350,8 @@ function noteRed(why) {
       return t ? ("「" + String(t.text || "").split("\n")[0].slice(0, 12) + "」") : "一条已经不在列表里的任务";
     }).join(" ") + (ids.length > 8 ? " ……" : "") : "";
   const id = uid();
-  S.tasks.unshift({ id: id, text: head + "\n" + fullDate(Date.now()) + "，这台设备亮了红灯，这一条是自动记下来的。" + stuck +
-                          "\n恢复正常后它不会自己消失，不需要就删掉。",
+  S.tasks.unshift({ id: id, text: head + "\n" + fullDate(Date.now()) + "，这台设备的灯亮红超过 3 秒，自动记下这条提醒。" + stuck +
+                          "\n这条提醒不会自己消失，处理好了就把它删掉。",
                     done: false, long: false, createdAt: Date.now(), doneAt: null, order: nextOrder() });
   scheduleSave(id);
 }
@@ -1360,29 +1360,36 @@ function noteRed(why) {
    第一行相同的待办还在列表里（没完成、没删），就不重复加。 */
 const shortText = s => String(s || "").split("\n")[0].slice(0, 12);    /* 待办内容只取开头一小段 */
 function noteProblem(head, detail) {
-  if (!signedIn) return;                                    /* 没登录什么都不存 */
+  if (!signedIn) return false;                             /* 没登录什么都不存 */
   const first = "⚠️ " + head;
-  if (S.tasks.some(t => !t.done && String(t.text || "").split("\n")[0] === first)) return;
+  if (S.tasks.some(t => !t.done && String(t.text || "").split("\n")[0] === first)) return false;   /* 已经有一条一样的 */
   const id = uid();
-  S.tasks.unshift({ id: id, text: first + "\n" + fullDate(Date.now()) + "，这一条是自动记下来的。" +
-                          (detail ? "\n" + detail : "") + "\n处理好了就把它删掉。",
+  S.tasks.unshift({ id: id, text: first + "\n" + fullDate(Date.now()) + "，这台设备自动记下这条提醒。" +
+                          (detail ? "\n" + detail : "") + "\n这条提醒不会自己消失，处理好了就把它删掉。",
                     done: false, long: false, createdAt: Date.now(), doneAt: null, order: nextOrder() });
   scheduleSave(id);
+  return true;
 }
-/* 有改动一直传不上去：正常几秒就传完；同一批改动一分钟都没动，就不正常了，记一条待办写明是哪几条。
-   只看还在列表里的普通待办：自动记的待办、已经删掉的任务都不算 ——
-   不然"删掉提醒"这个动作本身传不上去时，会被当成新的卡住的改动，1 分钟后又冒出一条提醒。 */
-const stuckIds = () => Object.keys(dirty).filter(id => {
+/* 有改动一直传不上去：正常几秒就传完；同一批改动 20 秒都没动，就不正常了，记一条待办写明是哪几条。
+   自动记的提醒不算（包括你删掉的提醒），免得"删掉提醒"这个动作传不上去时，又冒出一条新的提醒。 */
+const goneName = {};                                        /* 这次运行期间删掉的任务：编号 → 名字（提醒里要说清是哪一条） */
+const isNoteId = id => {
   const t = S.tasks.find(x => x.id === id);
-  return !!t && !String(t.text || "").startsWith("⚠️");
-});
+  return !!((t && String(t.text || "").startsWith("⚠️")) || String(goneName[id] || "").startsWith("⚠️"));
+};
+const stuckIds = () => Object.keys(dirty).filter(id => !isNoteId(id));
 let stuckSig = "", stuckAt = 0, stuckNoted = false;        /* 是哪几条、从什么时候起没动、这次记过没有 */
 function noteStuck() {
   const ids = stuckIds();
-  noteProblem("有改动一直传不上去（" + ids.length + " 条）",
-    "是这几条：" + ids.slice(0, 8).map(id => "「" + shortText(S.tasks.find(x => x.id === id).text) + "」").join(" ") +
-    (ids.length > 8 ? " ……" : "") +
-    "\n它们已经存在本机，不会丢；网好了会自动补传。一直不行就点齿轮里的「手动备份」。");
+  const name = id => {
+    const t = S.tasks.find(x => x.id === id);
+    if (t) return "「" + shortText(t.text) + "」";
+    return goneName[id] ? "「" + shortText(goneName[id]) + "」的删除" : "一条已删除的任务";
+  };
+  if (noteProblem("有改动一直传不上去（" + ids.length + " 条）",
+      "是这几条：" + ids.slice(0, 8).map(name).join(" ") + (ids.length > 8 ? " ……" : "") +
+      "\n这些改动已经存在本机，不会丢；网好了会自动补传。一直不行就点齿轮里的「手动备份」。"))
+    toast("有改动一直传不上去（" + ids.length + " 条），已经加进待办", 6000, "bad");
 }
 /* 上次被踢下线（或退出时还有没传完的改动）：这次登录成功后留一条待办，让你知道发生过什么 */
 function noteIfKickedOut() {
@@ -1411,11 +1418,12 @@ function refreshDot() {
   const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
   if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
   if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
-  /* 红灯只是因为"还有改动没传上去"（不是断网、不是别的故障）：盯住这一批改动，一分钟都没动静就记一条待办 */
+  /* 红灯只是因为"还有改动没传上去"（不是断网、不是别的故障）：盯住这一批改动，20 秒都没动静就记一条待办并弹窗
+     （正常几秒就传完；一次请求最多等 15 秒，所以 20 秒还没动就是真卡住了） */
   const stuckNow = signedIn && navigator.onLine && !storeBroken && !opErr && !(syncErr && syncErrKind !== "busy") && hasUnsent();
   const sig = stuckNow ? stuckIds().sort().join(",") : "";
   if (sig !== stuckSig) { stuckSig = sig; stuckAt = sig ? Date.now() : 0; stuckNoted = false; }
-  if (sig && !stuckNoted && Date.now() - stuckAt >= 60000) { stuckNoted = true; noteStuck(); }
+  if (sig && !stuckNoted && Date.now() - stuckAt >= 20000) { stuckNoted = true; noteStuck(); }
   refreshAuthDot();
 }
 /* 你点的操作失败了：亮红灯，直到重试成功 */
@@ -1536,7 +1544,10 @@ function flushBeforeLeaving() {
 window.addEventListener("pagehide", flushBeforeLeaving);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushBeforeLeaving(); });
 /* 网络一断就亮红点，不等你动手；网络一回来立刻同步一次，快点变绿 */
-window.addEventListener("offline", () => { syncFailed("网络不通 · 请检查网络"); });
+window.addEventListener("offline", () => {
+  syncFailed("网络不通 · 请检查网络");
+  if (signedIn) toast("断网了 · 改动先存在本机，联网后自动补传", 5000, "bad");   /* 马上告诉你一声，不用等红灯 */
+});
 window.addEventListener("online", () => {
   refreshDot();
   if (!signedIn) { syncErr = false; setSync("no", "点这里登录，登录后自动同步"); return; }
@@ -1650,6 +1661,7 @@ function typingSync() {
   if (!v.trim()) {                                 /* 删光了 / 只剩空格：这条不要了 */
     const at = typingId ? S.tasks.findIndex(x => x.id === typingId) : -1;
     if (at >= 0) {
+      goneName[typingId] = String(S.tasks[at].text || "");
       S.tasks.splice(at, 1);
       tomb[typingId] = 1;                           /* 墓碑：告诉云端"这条删了"（进最近删除） */
       scheduleSave(typingId, ["deleted"]); render();
@@ -1690,7 +1702,7 @@ function remove(id) {
   armCoolRow = rowIndexOf(id);           /* 删之前记下它在第几行 */
   armCool = Date.now() + 250;            /* 删完下面那条会顶到同一行：手快的连点先不算数，免得连着删掉两条 */
   const at = S.tasks.findIndex(x => x.id === id);      /* 记下它原来排在第几位 */
-  if (at >= 0) S.tasks.splice(at, 1);
+  if (at >= 0) { goneName[id] = String(S.tasks[at].text || ""); S.tasks.splice(at, 1); }   /* 先记下名字：万一这个删除一直传不上去，提醒里好说清是哪一条 */
   tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
   scheduleSave(id, ["deleted"]); render();
   /* 不弹"已删除 / 撤销"了：删错了去最近删除捞，那儿有全部删掉的东西 */
