@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="88">
+<meta name="app-ver" content="89">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -579,6 +579,7 @@ async function authPost(path, body) {
    先原样存一份到本机一个单独的小格子里，下次同一个账号登录时原样放回去、自动补传。
    换了账号登录就不动它 —— 不是你的东西，不能塞进别人的账号。 */
 const STASH_KEY = "todo.stash";
+const KICK_KEY  = "todo.kick";              /* 上次被踢下线（或退出时还有没传完的改动）：下次登录成功后留一条待办 */
 function stashUnsent() {
   if (!hasUnsent()) return 0;
   const n = Object.keys(dirty).length;
@@ -634,6 +635,10 @@ function signOut(silent, quiet) {
   authGen++;                                       /* 正在进行的同步全部作废 */
   pendingOps = [];                                 /* 退出后，排队中的本机操作也不许再写回来 */
   const stashed = stashUnsent();                   /* 还没传上去的改动：先另存一份，绝不跟着本机一起清掉 */
+  /* 被踢下线、或者退出时还有没传完的改动：记个记号，下次登录成功后留一条待办让你知道发生过什么 */
+  const kicked = !!(silent && !quiet);
+  if (kicked || stashed) { try { localStorage.setItem(KICK_KEY, JSON.stringify({ at: Date.now(), n: stashed, kicked: kicked })); } catch (e) {} }
+  else { try { localStorage.removeItem(KICK_KEY); } catch (e) {} }
   session = null; signedIn = false; saveSession(null);
   /* 没登录 = 这台设备上什么都不留：待办全部清空，下次登录原样从云端拿回来。
      （自己点的退出、登录过期被踢，都一样。）
@@ -747,6 +752,7 @@ function applyRow(r, force) {
      因为"新增后同 rev 被删"正是最近删除要同步的状态。 */
   if (r.deleted) {                                          /* 云端说这条删了 */
     const i = S.tasks.findIndex(x => x.id === r.id);
+    const oldText = i >= 0 ? S.tasks[i].text : "";          /* 先记下内容：下面要把它从列表里拿掉 */
     const fresh = i >= 0 || !tomb[r.id] || base[r.id] !== r.rev || !!dirty[r.id];   /* 本机是不是还没照办 */
     const mine = dirty[r.id];
     /* 本机这条还有没传上去的修改：不能连你写的字一起悄悄吞掉。
@@ -763,12 +769,17 @@ function applyRow(r, force) {
         S.tasks.unshift(copy);
         scheduleSave(copy.id);
         toast("这条任务在别的设备上被删除了；你改的内容已另存为一条新任务", 7000, "bad");
+        noteProblem("「" + shortText(old.text) + "」在别的设备上被删除了", "你改过的内容已经另存成一条新任务，还在列表里。");
       } else S.tasks.splice(i, 1);
     } else if (i >= 0) S.tasks.splice(i, 1);
     if (detailId === r.id) {                                /* 正开着它的二级页面：关掉，说清楚 */
       detailId = null; clearTimeout(dtTimer); dtTimer = null;
       $("detail").classList.add("hide");
-      if (!mine) toast("这条任务在别的设备上被删除了", 5000, "bad");
+      if (!mine) {
+        toast("这条任务在别的设备上被删除了", 5000, "bad");
+        noteProblem(oldText ? "「" + shortText(oldText) + "」在别的设备上被删除了" : "一条任务在别的设备上被删除了",
+          "你当时正开着它的详情页，所以页面关掉了。删错了可以去齿轮里的「最近删除」恢复。");
+      }
     }
     tomb[r.id] = 1; base[r.id] = r.rev; delete dirty[r.id]; dropNote("dirty", r.id);
     return fresh;                                           /* 早就照办过了的不算"有变化"，免得每次同步都白闪一下灯 */
@@ -875,6 +886,7 @@ async function pushDirtyOnce() {
     S.tasks.unshift(copy);
     scheduleSave(copy.id);
     toast("另一台设备也改过这条；那边的版本已另存为一条新任务", 8000, "bad");
+    noteProblem("「" + shortText(copy.text) + "」另一台设备也改过", "那边改的那份已经另存成一条新任务，两份都在列表里，留哪份你自己决定。");
     return true;
   };
   const acceptRow = (id, row) => {
@@ -942,6 +954,7 @@ async function pushDirtyOnce() {
               clearSent(id); delete base[id]; dropNote("base", id); delete tomb[id]; dropNote("tomb", id);
               scheduleSave(id);
               toast("这条任务在别的设备上被彻底删除了；你改的内容已保留并重新上传", 8000, "bad");
+              noteProblem("「" + shortText(keep.text) + "」在别的设备上被彻底删除了", "你改过的内容还在列表里，已经重新上传。");
             } else {
               clearSent(id);
               if (dropLocalGone(id)) goneN++;
@@ -1041,6 +1054,7 @@ function forgetTask(id) {
     S.tasks.unshift(copy);
     scheduleSave(copy.id);
     toast("这条任务被清理了；你刚打的内容已另存为一条新任务", 7000, "bad");
+    noteProblem("「" + shortText(copy.text) + "」被清理了", "你刚打的内容已经另存成一条新任务，还在列表里。");
   }
   delete dirty[id]; dropNote("dirty", id);
   delete tomb[id]; dropNote("tomb", id);
@@ -1341,6 +1355,45 @@ function noteRed(why) {
                     done: false, long: false, createdAt: Date.now(), doneAt: null, order: nextOrder() });
   scheduleSave(id);
 }
+/* ---------- 其他出了问题的事，也留一条待办 ----------
+   弹窗几秒就没了，待办会一直留到你处理。
+   第一行相同的待办还在列表里（没完成、没删），就不重复加。 */
+const shortText = s => String(s || "").split("\n")[0].slice(0, 12);    /* 待办内容只取开头一小段 */
+function noteProblem(head, detail) {
+  if (!signedIn) return;                                    /* 没登录什么都不存 */
+  const first = "⚠️ " + head;
+  if (S.tasks.some(t => !t.done && String(t.text || "").split("\n")[0] === first)) return;
+  const id = uid();
+  S.tasks.unshift({ id: id, text: first + "\n" + fullDate(Date.now()) + "，这一条是自动记下来的。" +
+                          (detail ? "\n" + detail : "") + "\n处理好了就把它删掉。",
+                    done: false, long: false, createdAt: Date.now(), doneAt: null, order: nextOrder() });
+  scheduleSave(id);
+}
+/* 有改动一直传不上去：正常几秒就传完；同一批改动一分钟都没动，就不正常了，记一条待办写明是哪几条。
+   只看还在列表里的普通待办：自动记的待办、已经删掉的任务都不算 ——
+   不然"删掉提醒"这个动作本身传不上去时，会被当成新的卡住的改动，1 分钟后又冒出一条提醒。 */
+const stuckIds = () => Object.keys(dirty).filter(id => {
+  const t = S.tasks.find(x => x.id === id);
+  return !!t && !String(t.text || "").startsWith("⚠️");
+});
+let stuckSig = "", stuckAt = 0, stuckNoted = false;        /* 是哪几条、从什么时候起没动、这次记过没有 */
+function noteStuck() {
+  const ids = stuckIds();
+  noteProblem("有改动一直传不上去（" + ids.length + " 条）",
+    "是这几条：" + ids.slice(0, 8).map(id => "「" + shortText(S.tasks.find(x => x.id === id).text) + "」").join(" ") +
+    (ids.length > 8 ? " ……" : "") +
+    "\n它们已经存在本机，不会丢；网好了会自动补传。一直不行就点齿轮里的「手动备份」。");
+}
+/* 上次被踢下线（或退出时还有没传完的改动）：这次登录成功后留一条待办，让你知道发生过什么 */
+function noteIfKickedOut() {
+  let k = null;
+  try { k = JSON.parse(localStorage.getItem(KICK_KEY) || "null"); } catch (e) { k = null; }
+  if (!k) return;
+  try { localStorage.removeItem(KICK_KEY); } catch (e) {}
+  noteProblem(k.kicked ? "这台设备上次被强制退出登录" : "这台设备上次退出时还有改动没传完",
+    fullDate(k.at) + "发生的。" + (k.n ? "当时有 " + k.n + " 项改动没传上去，现在已经放回列表，会自动补传。" : "") +
+    (k.kicked ? "被强制退出一般是登录凭证失效了，比如太久没用或者换过密码。" : ""));
+}
 function refreshDot() {
   /* 绿灯 = 已登录、网络正常、没有同步错误、也没有任何待传内容；否则保持红灯。
      本机存不进去也算红灯 —— 那种情况下数据只在内存里，一关网页就没了。
@@ -1358,6 +1411,11 @@ function refreshDot() {
   const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
   if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
   if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
+  /* 红灯只是因为"还有改动没传上去"（不是断网、不是别的故障）：盯住这一批改动，一分钟都没动静就记一条待办 */
+  const stuckNow = signedIn && navigator.onLine && !storeBroken && !opErr && !(syncErr && syncErrKind !== "busy") && hasUnsent();
+  const sig = stuckNow ? stuckIds().sort().join(",") : "";
+  if (sig !== stuckSig) { stuckSig = sig; stuckAt = sig ? Date.now() : 0; stuckNoted = false; }
+  if (sig && !stuckNoted && Date.now() - stuckAt >= 60000) { stuckNoted = true; noteStuck(); }
   refreshAuthDot();
 }
 /* 你点的操作失败了：亮红灯，直到重试成功 */
@@ -1691,6 +1749,7 @@ function saveDetailText() {                    /* 把框里的文字存回这条
       S.tasks.unshift(copy);
       scheduleSave(copy.id);
       toast("另一台设备也改过这条；那边的版本已另存为一条新任务", 8000, "bad");
+      noteProblem("「" + shortText(t.text) + "」另一台设备也改过", "那边改的那份已经另存成一条新任务，两份都在列表里，留哪份你自己决定。");
     }
     detailAtText = v;
     t.text = v; scheduleSave(detailId, ["text"]);
@@ -2307,6 +2366,7 @@ $("dlgForm").onsubmit = async (e) => {
     closeLogin();
     await syncNow();
     toast("登录成功", 2500, "good");
+    noteIfKickedOut();                            /* 上次是被踢下线、或有改动没传完：留一条待办 */
   } catch (err) {
     $("dlgMsg").textContent = err.status === 400 ? "邮箱或密码不对" :
       err.status === 429 ? "操作太频繁，稍后再试" :
