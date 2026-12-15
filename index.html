@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="90">
+<meta name="app-ver" content="91">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1372,10 +1372,11 @@ function noteProblem(head, detail) {
 }
 /* 有改动一直传不上去：正常几秒就传完；同一批改动 20 秒都没动，就不正常了，记一条待办写明是哪几条。
    自动记的提醒不算（包括你删掉的提醒），免得"删掉提醒"这个动作传不上去时，又冒出一条新的提醒。 */
-const goneName = {};                                        /* 这次运行期间删掉的任务：编号 → 名字（提醒里要说清是哪一条） */
+const goneName = {};                                        /* 这次运行期间删掉的任务：编号 → { 名字, 删的时间 }。
+                                                               删除一传上去，一分钟内就忘掉，所以平时是空的，不会越攒越多 */
 const isNoteId = id => {
   const t = S.tasks.find(x => x.id === id);
-  return !!((t && String(t.text || "").startsWith("⚠️")) || String(goneName[id] || "").startsWith("⚠️"));
+  return !!((t && String(t.text || "").startsWith("⚠️")) || (goneName[id] ? goneName[id].n : "").startsWith("⚠️"));
 };
 const stuckIds = () => Object.keys(dirty).filter(id => !isNoteId(id));
 let stuckSig = "", stuckAt = 0, stuckNoted = false;        /* 是哪几条、从什么时候起没动、这次记过没有 */
@@ -1384,7 +1385,7 @@ function noteStuck() {
   const name = id => {
     const t = S.tasks.find(x => x.id === id);
     if (t) return "「" + shortText(t.text) + "」";
-    return goneName[id] ? "「" + shortText(goneName[id]) + "」的删除" : "一条已删除的任务";
+    return goneName[id] ? "「" + shortText(goneName[id].n) + "」的删除" : "一条已删除的任务";
   };
   if (noteProblem("有改动一直传不上去（" + ids.length + " 条）",
       "是这几条：" + ids.slice(0, 8).map(name).join(" ") + (ids.length > 8 ? " ……" : "") +
@@ -1418,6 +1419,7 @@ function refreshDot() {
   const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
   if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
   if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
+  for (const id in goneName) if (!dirty[id] && Date.now() - goneName[id].at > 60000) delete goneName[id];   /* 删除已经传上去满一分钟：名字忘掉 */
   /* 红灯只是因为"还有改动没传上去"（不是断网、不是别的故障）：盯住这一批改动，20 秒都没动静就记一条待办并弹窗
      （正常几秒就传完；一次请求最多等 15 秒，所以 20 秒还没动就是真卡住了） */
   const stuckNow = signedIn && navigator.onLine && !storeBroken && !opErr && !(syncErr && syncErrKind !== "busy") && hasUnsent();
@@ -1661,7 +1663,7 @@ function typingSync() {
   if (!v.trim()) {                                 /* 删光了 / 只剩空格：这条不要了 */
     const at = typingId ? S.tasks.findIndex(x => x.id === typingId) : -1;
     if (at >= 0) {
-      goneName[typingId] = String(S.tasks[at].text || "");
+      goneName[typingId] = { n: String(S.tasks[at].text || "").slice(0, 20), at: Date.now() };
       S.tasks.splice(at, 1);
       tomb[typingId] = 1;                           /* 墓碑：告诉云端"这条删了"（进最近删除） */
       scheduleSave(typingId, ["deleted"]); render();
@@ -1702,7 +1704,7 @@ function remove(id) {
   armCoolRow = rowIndexOf(id);           /* 删之前记下它在第几行 */
   armCool = Date.now() + 250;            /* 删完下面那条会顶到同一行：手快的连点先不算数，免得连着删掉两条 */
   const at = S.tasks.findIndex(x => x.id === id);      /* 记下它原来排在第几位 */
-  if (at >= 0) { goneName[id] = String(S.tasks[at].text || ""); S.tasks.splice(at, 1); }   /* 先记下名字：万一这个删除一直传不上去，提醒里好说清是哪一条 */
+  if (at >= 0) { goneName[id] = { n: String(S.tasks[at].text || "").slice(0, 20), at: Date.now() }; S.tasks.splice(at, 1); }   /* 先记下名字（只留开头 20 个字）：万一这个删除一直传不上去，提醒里好说清是哪一条 */
   tomb[id] = 1;                                  /* 墓碑：等会儿告诉云端"这条删了" */
   scheduleSave(id, ["deleted"]); render();
   /* 不弹"已删除 / 撤销"了：删错了去最近删除捞，那儿有全部删掉的东西 */
