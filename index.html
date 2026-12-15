@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="84">
+<meta name="app-ver" content="85">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1357,76 +1357,11 @@ function refreshDot() {
     : syncErr ? syncText
     : hasUnsent() ? "还有改动没传上去"
     : syncText;
-  reportDiag(bad, why);                         /* 红灯时把现场悄悄存到云端，下次不用你截图 */
   /* 真出事（断网 / 同步出错 / 操作失败 / 本机存不进去）而且已登录，红灯持续超过 3 秒：记一条待办 */
   const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
   if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
   if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
   refreshAuthDot();
-}
-/* ---------- 红灯现场自动存到云端 ----------
-   手机本机的记号（哪几条没传上去、删没删过、云端存没存过）在你手机里，远程看不到。
-   红灯一亮就把现场写进你账号自带的备注栏（user_metadata.todoDiag），永远只留最新一条，
-   每次覆盖；正常时一个字节都不写，好了以后补写一条“已恢复”。断网写不了，等网回来下一轮心跳自动补。 */
-let diagSig = "", diagAt = 0, diagLast = "";
-function reportDiag(bad, reason) {
-  try {
-    if (!signedIn || !session || !navigator.onLine) return;
-    if (!bad && diagLast !== "bad") return;                   /* 没红过、或已经写过“已恢复”：一个字节都不写 */
-    const ids = Object.keys(dirty);
-    const items = ids.slice(0, 10).map(id => {
-      const t = S.tasks.find(x => x.id === id);
-      return { id: id, text: t ? String(t.text || "").slice(0, 40) : "", inList: !!t,
-               tomb: !!tomb[id], base: base[id] !== undefined };
-    });
-    const payload = {
-      ver: (document.querySelector('meta[name=app-ver]') || {}).content || "",
-      at: new Date().toISOString(),
-      ok: !bad,
-      reason: String(reason || "").slice(0, 120),
-      online: navigator.onLine,
-      dirtyCount: ids.length,
-      dirty: items,
-      taskCount: S.tasks.length
-    };
-    /* 签名里不放时间：同样的现场只写一条，不然每秒都会写 */
-    const sig = JSON.stringify([payload.ver, payload.ok, payload.reason, payload.online, payload.dirtyCount, payload.dirty, payload.taskCount]);
-    const now = Date.now();
-    if (sig === diagSig) return;                              /* 现场没变：不重复写 */
-    if (bad && diagLast === "bad" && now - diagAt < 60000) return;   /* 一直红着：最多每分钟一条，别刷屏 */
-    diagSig = sig; diagAt = now;
-    try { localStorage.setItem("todo.diag", JSON.stringify(payload)); } catch (e) {}   /* 本机也留一份，云端写不进去时还能查 */
-    const meta = Object.assign({}, (session.user && session.user.user_metadata) || {}, { todoDiag: payload });
-    keepFresh().then(s2 => {
-      if (!s2) return null;
-      return fetchWithTimeout(SUPABASE_URL + "/auth/v1/user", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY,
-                   Authorization: "Bearer " + s2.access_token },
-        body: JSON.stringify({ data: meta })
-      }).then(r => {
-        if (!r.ok) { diagSig = ""; return null; }             /* 没写成功：允许下一轮重试 */
-        diagLast = bad ? "bad" : "ok";                        /* 记下这次的状态：同样的状态不再重复写 */
-        if (session && session.user) session.user.user_metadata = meta;
-        return bodyTimeout(r.text()).catch(() => "");
-      });
-    }).catch(() => { diagSig = ""; });
-  } catch (e) { diagSig = ""; }
-}
-/* 反过来：把云端记着的红灯现场拉回本机（localStorage 的 todo.diag）。
-   这样电脑上打开一下网页，诊断就落到本机文件里，不用登录、不用截图也能查。 */
-function pullDiag() {
-  try {
-    if (!session) return Promise.resolve();
-    return fetchWithTimeout(SUPABASE_URL + "/auth/v1/user", {
-      headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + session.access_token }
-    }).then(r => (r.ok ? bodyTimeout(r.json()).catch(() => null) : null)).then(u => {
-      const d = u && u.user_metadata && u.user_metadata.todoDiag;
-      if (!d) return;
-      try { localStorage.setItem("todo.diag", JSON.stringify(d)); } catch (e) {}
-      if (session && session.user) session.user.user_metadata = u.user_metadata;
-    }).catch(() => {});
-  } catch (e) { return Promise.resolve(); }
 }
 /* 你点的操作失败了：亮红灯，直到重试成功 */
 let opErr = false, opErrMsg = "";
@@ -2351,12 +2286,12 @@ $("binClose").onclick = closeBin;
 $("binEmpty").onclick = emptyBin;
 $("bin").addEventListener("click", (e) => { if (e.target === $("bin")) closeBin(); });
 
-/* 网页改版了自动换新：每 60 秒看一眼线上是不是新版本，免得一直跑着旧代码。
+/* 网页改版了自动换新：每 5 秒看一眼线上是不是新版本，免得一直跑着旧代码。
    只在你没打字、没开二级页面、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
 const APP_VER = (document.querySelector('meta[name="app-ver"]') || {}).content || "";
-let verChecking = false;
+let verChecking = false, verFound = false;        /* verFound：已经发现新版、正等着刷新，这段时间不再重复查、重复提示 */
 async function checkVersion() {
-  if (verChecking || !navigator.onLine) return;
+  if (verChecking || verFound || !navigator.onLine) return;
   if (document.visibilityState !== "visible") return;
   if (detailId !== null || dg || press) return;        /* 正在看详情 / 正在拖动 */
   if ($("input").value.trim()) return;                  /* 正在打字 */
@@ -2373,6 +2308,7 @@ async function checkVersion() {
     if (!r.ok) return;
     const m = (await bodyTimeout(r.text())).match(/name="app-ver" content="(\d+)"/);
     if (m && m[1] !== APP_VER) {
+      verFound = true;
       toast("正在更新…", 2000);
       setTimeout(reloadWhenIdle, 1200);
     }
@@ -2380,18 +2316,18 @@ async function checkVersion() {
 }
 /* 刷新前先看一眼：同步、上传、清空、自动清理正在跑（可能正写到本机存档的半截），
    或者你正在打字、看详情、拖动 —— 都先等它停下来，绝不在半截上刷新。
-   等了 30 秒还没空下来：这次先不更新，60 秒后会再看一遍。 */
+   等了 30 秒还没空下来：这次先不更新，5 秒后会再看一遍。 */
 async function reloadWhenIdle() {
   const t0 = Date.now();
   const busy = () => syncing || pushing || lockHeld || !!writingLocal || dg || press ||
                        detailId !== null || $("input").value.trim();
   while (busy()) {
-    if (Date.now() - t0 > 30000) return;
+    if (Date.now() - t0 > 30000) { verFound = false; return; }
     await new Promise(r => setTimeout(r, 200));
   }
   location.reload();
 }
-setInterval(checkVersion, 60 * 1000);
+setInterval(checkVersion, 5000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkVersion(); });
 
 $("btnLogout").onclick = () => {
@@ -2444,6 +2380,7 @@ document.addEventListener("keydown", (e) => {
 async function initAuth() {
   const local = localLoad(); if (local) S = local;
   loadMaps();
+  try { localStorage.removeItem("todo.diag"); } catch (e) {}   /* 以前"云端诊断"在本机留的那份，已经用不上了：顺手清掉 */
   session = loadSession();
   /* 本机存着登录信息：第一屏就按"已登录"显示，输入框立刻能用，不用等联网核实。
      登录是不是真的还有效，下面马上核实；过期了照旧退出登录，这一瞬间加的任务会先暂存，重新登录后自动补上。 */
@@ -2455,7 +2392,6 @@ async function initAuth() {
   if (!session) { setSync("no", "点这里登录，登录后自动同步"); return; }
   try {
     await keepFresh();
-    await pullDiag();                               /* 云端记着的红灯现场：拉到本机存一份 */
     await syncNow();
     maybePurge();                                   /* 顺手清一下最近删除里超过 30 天的 */
   } catch (e) {
