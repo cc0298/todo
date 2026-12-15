@@ -4,11 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="95">
+<meta name="app-ver" content="96"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
-<!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <title>我的待办</title>
 <style>
 :root {
@@ -87,7 +86,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
                text-align: left; transition: background .14s; }
 .menu button:hover { background: #f2f4f9; }
 .menu button svg { width: 16px; height: 16px; color: #8d97ad; stroke-width: 1.6; flex: none; }
-/* 圆点占 16px 宽，和“导出备份”的图标一样宽，三行文字左右对齐 */
+/* 圆点占 16px 宽，和“手动备份”的图标一样宽，三行文字左右对齐 */
 .menu .led { width: 16px; height: 16px; flex: none; background: none; border-radius: 0;
              display: grid; place-items: center; }
 .menu .led::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c3cadb; }
@@ -680,8 +679,8 @@ function signOut(silent, quiet) {
   render();
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (stashed) toast((silent ? "登录已过期，本机已清空；" : "已退出，本机已清空；") +
-                     "还有 " + stashed + " 项改动没传上去，已暂存，" + (silent ? "重新登录" : "登录") + "后自动补传", 6000, "bad");
+  if (stashed) toast((kicked ? "登录已过期" : "已退出") + "，本机已清空；" +          /* 另一个窗口点的退出：说“已退出”，不说“登录已过期” */
+                     "还有 " + stashed + " 项改动没传上去，已暂存，" + (kicked ? "重新登录" : "登录") + "后自动补传", 6000, "bad");
   else if (!silent) toast("已退出，本机已清空");
   else if (!quiet) toast("登录已过期，请重新登录", 5000, "bad");   /* 被踢下线（登录过期）：没有暂存改动也要说一声，不然输入框忽然锁回去没人知道为什么 */
 }
@@ -1532,8 +1531,8 @@ async function syncTickOnce() {
   if (detailId !== null) return;                                   /* 二级页面开着：先别动列表 */
   refreshDot();                                                    /* 每轮都把圆点摆对，网络状态变了马上反映 */
   tickN++;
-    if (Date.now() < syncWaitUntil) return;                          /* 刚失败过：等够了再试，别疯狂重试 */
-    if (idleTicks > 20 && tickN % 3 && syncFailN === 0) return;     /* 20 秒没变化了：每 3 轮才真查一次（刚失败过的那个不用等：一到点马上查） */
+  if (Date.now() < syncWaitUntil) return;                          /* 刚失败过：等够了再试，别疯狂重试 */
+  if (idleTicks > 20 && tickN % 3 && syncFailN === 0) return;     /* 20 秒没变化了：每 3 轮才真查一次（刚失败过的那个不用等：一到点马上查） */
   if (hasUnsent()) { syncNow(); return; }                          /* 有没传上去的，直接传 */
   try {
     const h = await cloudHead();
