@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="80">
+<meta name="app-ver" content="81">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1319,7 +1319,7 @@ function whyFailed(e) {
   return "网络不通 · 请检查网络";
 }
 function setSync(state, text) {
-  syncText = text;                                 /* 详细状态：鼠标放在齿轮上能看到 */
+  syncText = text;                                 /* 详细状态：红灯时写在菜单里 */
   if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
@@ -1335,20 +1335,20 @@ function refreshDot() {
      opErr = 你刚点的操作（恢复 / 清空 / 读最近删除）失败了：一直红到你重试成功，不被每秒的心跳检查悄悄灭掉。 */
   const bad = !navigator.onLine || syncErr || opErr || storeBroken || (!signedIn && !session) || hasUnsent();
   $("btnMore").classList.toggle("warn", bad);
-  /* 悬停提示写清为什么红：按紧急程度排 —— 存不进去（数据可能丢）> 断网 > 操作失败 > 同步出错（原因）> 有改动没传上去（结果） */
-  $("btnMore").title = storeBroken ? "本机存不进去 · 改动可能会丢，请先点手动备份"
+  /* 红灯的原因，按紧急程度排 —— 存不进去（数据可能丢）> 断网 > 操作失败 > 同步出错（原因）> 有改动没传上去（结果） */
+  const why = storeBroken ? "本机存不进去 · 改动可能会丢，请先点手动备份"
     : !navigator.onLine ? "网络不通 · 请检查网络"
     : opErr ? opErrMsg
     : syncErr ? syncText
     : hasUnsent() ? "还有改动没传上去"
     : syncText;
-  /* 手机上看不到鼠标悬停提示：红灯时把原因直接写进菜单里，卡住的是哪几条也一并列出 */
+  /* 红灯时把原因直接写进菜单里，卡住的是哪几条也一并列出 */
   const wr = $("whyRed");
   if (wr) {
-    wr.textContent = bad ? ("红灯原因：" + $("btnMore").title) : "";
+    wr.textContent = bad ? ("红灯原因：" + why) : "";
     wr.style.display = bad ? "block" : "none";
   }
-  reportDiag(bad, $("btnMore").title);          /* 红灯时把现场悄悄存到云端，下次不用你截图 */
+  reportDiag(bad, why);                         /* 红灯时把现场悄悄存到云端，下次不用你截图 */
   refreshAuthDot();
 }
 /* ---------- 红灯现场自动存到云端 ----------
