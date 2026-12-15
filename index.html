@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="87">
+<meta name="app-ver" content="88">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -114,7 +114,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- 最近删除 ---------- */
 .bin-box { width: 380px; max-width: calc(100vw - 32px); max-height: 78vh; }
-.bin-note { font-size: 12px; color: var(--muted); margin-top: -4px; }
 .bin-list { flex: 1; min-height: 64px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .bin-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: #f2f4f9; border-radius: 6px; }
 .bin-row .t { flex: 1; min-width: 0; font-size: 14px; word-break: break-word; }
@@ -288,7 +287,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="dlg hide" id="bin">
     <div class="dlg-box bin-box">
       <div class="dlg-title" id="binTitle">最近删除</div>
-      <div class="bin-note">超过 30 天自动彻底删除</div>
       <div class="bin-list" id="binList"></div>
       <div class="dlg-msg" id="binMsg"></div>
       <div class="dlg-btns">
@@ -652,8 +650,7 @@ function signOut(silent, quiet) {
   S = { v: 3, tasks: [] };
   gone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   localSave(); clearMaps();
-  try {                                   /* 下次登录必定先对一次账、先清一次最近删除 */
-    localStorage.removeItem("todo.purged");
+  try {                                   /* 下次登录必定先对一次账 */
     localStorage.removeItem(RECON_KEY);
   } catch (e) {}
   render();
@@ -1122,7 +1119,7 @@ async function syncNow(recon) {
 }
 /* ============ 对账：隔一段时间，把"云端到底有哪几条"跟本机逐条对一遍 ============
    为什么要它：软删除（点叉删）在云端留着"已删"记号，所有设备都看得见；
-   但"清空最近删除 / 30 天自动清"是把那一行彻底删掉 —— 别的设备永远收不到通知，
+   但"清空最近删除"是把那一行彻底删掉 —— 别的设备永远收不到通知，
    于是别的设备上还留着那条"鬼影"，一碰就出事。对账就是专门补这个窟窿的。
    只读云端、只动本机；唯一的例外：发现"本机明明删过、云端却没标已删"（上传途中删除漏掉的），
    才把删除补传上去 —— 不补的话那条会一直在云端"活着"，别的设备一打开就冒出来。 */
@@ -1433,7 +1430,7 @@ async function syncTickOnce() {
        不然每 2 秒都误以为云端又变了、白白同步一遍。往低调是安全的：新改动来的版本号一定更大。 */
     if (revSeen !== null && h.maxRev < revSeen) revSeen = h.maxRev;
     /* 云端总行数和本机知道的对不上：
-       · 变少 = 有行被彻底删掉了（别的设备清空了最近删除 / 30 天自动清）—— 软删除不会让总数变少（行还在）；
+       · 变少 = 有行被彻底删掉了（别的设备清空了最近删除）—— 软删除不会让总数变少（行还在）；
        · 变多 = 本机漏了行（比如上次拉取的窗口太窄没拉到）—— 立刻对账补上，不用等 1 小时。 */
     const stale = h.cnt !== null && h.cnt !== Object.keys(base).length;
     const lost = lostCount();                            /* 列表和账本对不上：不等 1 小时，马上对账补回来 */
@@ -2048,9 +2045,7 @@ $("btnBackup").onclick = () => {
 /* ============ 最近删除 ============
    删除只是给云端那一行打"已删"标记，行还留着 —— 所以删错了能捞回来。
    这里列出所有删掉的待办：能恢复，也能彻底删掉（真删，永久找不回）。
-   删掉超过 30 天的，自动彻底删除。 */
-const BIN_DAYS  = 30;
-const PURGE_KEY = "todo.purged";          /* 上次自动清理是什么时候 */
+   不会自动清理：留着的东西只由你手动清。 */
 let binRows = [], binBusy = false, binArm = false, binArmTimer = null;
 
 function binTime(iso) {                  /* 云端记的"最后修改时间" = 这条被删的时刻 */
@@ -2106,6 +2101,7 @@ function binDisarm() {
   const b = $("binEmpty"); b.textContent = "清空最近删除"; b.classList.remove("arm");
 }
 let binSeq = 0;                                  /* 第几次打开最近删除：只认最后一次的读取结果 */
+const pendingDeletes = () => Object.keys(tomb).some(id => dirty[id]);   /* 本机删了、还没传上去的 */
 async function openBin() {
   $("menu").classList.add("hide");
   if (needLogin()) return;
@@ -2118,16 +2114,20 @@ async function openBin() {
   binRows = []; binTrunc = false;                 /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
   renderBin();
   try {
-    /* 先把本机删掉、还没传上去的全部传完 —— 不然云端只有一部分，最近删除就会少几条 */
-    clearTimeout(saveTimer);
-    for (let i = 0; syncing && i < 400; i++) await new Promise(r => setTimeout(r, 50));   /* 正在同步：等它跑完 */
-    if (hasUnsent()) { await pushDirtyShared(); }
-    if (my !== binSeq) return;
-    await purgeOld();                         /* 顺手把超过 30 天的清掉 */
-    if (my !== binSeq) return;
+    /* 刚删掉、还没传上去的：先传完再读，不然云端只有一部分，最近删除会少几条。
+       其余情况直接读名单：点开只问云端一次，马上就能看到 */
+    if (pendingDeletes()) {
+      clearTimeout(saveTimer);
+      for (let i = 0; syncing && i < 400; i++) await new Promise(r => setTimeout(r, 50));   /* 正在同步：等它跑完 */
+      await pushDirtyShared();
+      if (my !== binSeq) return;
+    }
     await loadBin(my);
-    if (hasUnsent()) { await pushDirtyShared(); if (my !== binSeq) return; await loadBin(my); }   /* 等的时候又删了几条：补传一次再读 */
     if (my !== binSeq) return;
+    if (pendingDeletes()) {                        /* 读的这几秒里又删了（另一个窗口）：补传一次再读 */
+      await pushDirtyShared(); if (my !== binSeq) return; await loadBin(my);
+      if (my !== binSeq) return;
+    }
     $("binMsg").textContent = "";
     opOk();
   } catch (e) {
@@ -2234,53 +2234,6 @@ async function emptyBin() {
     }
   }
 }
-/* 自动清理：删掉超过 30 天的，彻底删除。
-   "现在几点"问的是云端（响应头里的时间），不拿本机的钟 —— 本机日期要是被改错了，
-   宁可这轮不清，也绝不把最近删除一下清光。 */
-async function purgeOld() {
-  if (!signedIn || !session) return 0;
-  try { localStorage.setItem(PURGE_KEY, String(Date.now())); } catch (e) {}
-  try {
-    return await withStateLock(async () => {
-      adoptShared();
-      const s = await keepFresh(); if (!s) return 0;
-      const gen = authGen;                     /* 这次清理属于哪次登录 */
-      const url = SUPABASE_URL + "/rest/v1/" + TABLE +
-                  "?select=id,updated_at&user_id=eq." + session.user.id +
-                  "&deleted=eq.true&order=updated_at.asc&limit=500";
-      const o = { headers: { apikey: SUPABASE_KEY, Authorization: "Bearer " + s.access_token } };
-      let r = await fetchWithTimeout(url, o);
-      if (gen !== authGen) return 0;           /* 中途退出登录了：作废 */
-      if (r.status === 401) {
-        const fresh = await refreshAfter401(gen);
-        o.headers.Authorization = "Bearer " + fresh.access_token;
-        r = await fetchWithTimeout(url, o);
-        if (gen !== authGen) return 0;
-        if (r.status === 401) { signOut(true); return 0; }
-      }
-      if (!r.ok) return 0;
-      const now = Date.parse(r.headers.get("Date") || "");
-      const rows = await bodyTimeout(r.json()).catch(() => []);
-      if (gen !== authGen) return 0;
-      if (!isFinite(now) || !rows || !rows.length) return 0;
-      const cutoff = now - BIN_DAYS * 86400000;
-      const old = rows.filter(x => Date.parse(x.updated_at) < cutoff);
-      if (!old.length) return 0;
-      const n = await hardDeleteIds(old.map(x => x.id));
-      mergeMapsFromStore(); saveMaps(); localSave(); pendingOps = [];
-      if (!document.body.classList.contains("is-dragging") && detailId === null) render();
-      return n;
-    });
-  } catch (e) { return 0; }
-}
-async function maybePurge() {
-  if (!signedIn || !session) return;
-  let last = 0;
-  try { last = Number(localStorage.getItem(PURGE_KEY)) || 0; } catch (e) {}
-  if (Date.now() - last < 1 * 3600 * 1000) return;      /* 1 小时内不重复查 */
-  await purgeOld();
-}
-setInterval(maybePurge, 5 * 60 * 1000);
 $("btnBin").onclick = openBin;
 $("binClose").onclick = closeBin;
 $("binEmpty").onclick = emptyBin;
@@ -2314,7 +2267,7 @@ async function checkVersion() {
     }
   } catch (e) {} finally { verChecking = false; }
 }
-/* 刷新前先看一眼：同步、上传、清空、自动清理正在跑（可能正写到本机存档的半截），
+/* 刷新前先看一眼：同步、上传、清空正在跑（可能正写到本机存档的半截），
    或者你正在打字、看详情、拖动 —— 都先等它停下来，绝不在半截上刷新。
    等了 30 秒还没空下来：这次先不更新，5 秒后会再看一遍。 */
 async function reloadWhenIdle() {
@@ -2354,7 +2307,6 @@ $("dlgForm").onsubmit = async (e) => {
     closeLogin();
     await syncNow();
     toast("登录成功", 2500, "good");
-    maybePurge();
   } catch (err) {
     $("dlgMsg").textContent = err.status === 400 ? "邮箱或密码不对" :
       err.status === 429 ? "操作太频繁，稍后再试" :
@@ -2392,7 +2344,6 @@ async function initAuth() {
   try {
     await keepFresh();
     await syncNow();
-    maybePurge();                                   /* 顺手清一下最近删除里超过 30 天的 */
   } catch (e) {
     /* 只有服务器明确说"登录凭证无效"（400/401）才退出；
        断网、超时、限流、500 等故障都保留本机数据和未上传修改，等下次再试。 */
