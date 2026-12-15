@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="94">
+<meta name="app-ver" content="95">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -649,6 +649,7 @@ async function signIn(email, password) {
 function signOut(silent, quiet) {
   if (detailId !== null) saveDetailText();          /* 二级页面里刚打的字还没到防抖：先存上，再走下面的暂存 */
   $("input").value = "";                            /* 输入框里没提交的字也不留：免得串到下一个账号，也免得卡住自动换版本 */
+  typingId = null;                                  /* "正在打的这一条"的记号也要清掉：不然退出再登录后接着打字，会打回上一条里、把它的字盖掉 */
   authGen++;                                       /* 正在进行的同步全部作废 */
   pendingOps = [];                                 /* 退出后，排队中的本机操作也不许再写回来 */
   const stashed = stashUnsent();                   /* 还没传上去的改动：先另存一份，绝不跟着本机一起清掉 */
@@ -757,11 +758,46 @@ async function api(path, opts) {
   try { return JSON.parse(txt); } catch (e) { return null; }
 }
 
+/* ---------- 另一台设备也改过这条：把云端那一份另存成一条新任务 ----------
+   谁后传谁赢会把对方写的字悄悄吞掉。云端那一份另存成一条新任务，两份都留着，你自己决定删哪个。
+   只有"这次真要改的那个字段"两边不一样、而且云端那个值既不是我改之前的值、
+   也不是我改之后的值，才算真冲突 —— 别人只动了别的字段不算。
+   传的时候（上传没对上版本）和拿的时候（下载到别台改过的新版本）都会来问这里。 */
+function keepCloudCopy(id, row, mask) {
+  const t = S.tasks.find(x => x.id === id);
+  if (!t || !row || row.deleted) return false;
+  const prev = dirty[id] && dirty[id]._prev;
+  if (!prev) return false;                            /* 不知道改动前是什么：分不清云端这个值是别人改的、
+                                                           还是我自己改之前的样子 —— 不当冲突，免得留重复任务 */
+  const cloud = { text: row.text || "", done: !!row.done, long: !!row.long };
+  const mine = { text: t.text, done: t.done, long: t.long };
+  const clash = f => mask[f] && Object.prototype.hasOwnProperty.call(prev, f) &&
+                    prev[f] !== cloud[f] && mine[f] !== cloud[f];
+  if (!clash("text") && !clash("done") && !clash("long")) return false;
+  const copy = { id: uid(), text: cloud.text, done: cloud.done, long: cloud.long,
+                 createdAt: Number(row.created_at) || Date.now(),
+                 doneAt: (row.done_at === null || row.done_at === undefined) ? null : Number(row.done_at),
+                 order: Number(row.ord) || 0 };
+  if (!copy.text) return false;
+  /* 云端这份上次已经另存过了（多标签同时撞上同一次冲突会各存一份）：不再重复存 */
+  if (S.tasks.some(x => x.id !== id && x.text === copy.text && x.createdAt === copy.createdAt &&
+                        x.done === copy.done && x.long === copy.long)) return true;
+  S.tasks.unshift(copy);
+  scheduleSave(copy.id);
+  toast("另一台设备也改过这条；那边的版本已另存为一条新任务", 8000, "bad");
+  noteProblem("「" + shortText(copy.text) + "」另一台设备也改过", "那边改的那份已经另存成一条新任务，两份都在列表里，留哪份你自己决定。");
+  return true;
+}
+
 /* ---------- 把云端这一行套到本机 ----------
    force = true：云端说了算（这一行云端已经有了的时候用），本机这条的改动作废。
    默认情况下，如果本机这条还有没传上去的改动，就只覆盖本机没动过的字段，
-   脏标记也留着下一轮传 —— 不然同步那一下子的工夫，你刚写的字会被云端的旧内容盖掉。 */
-function applyRow(r, force) {
+   脏标记也留着下一轮传 —— 不然同步那一下子的工夫，你刚写的字会被云端的旧内容盖掉。
+   keepCopy = true：这一行是"拿回来"的（不是我自己刚传上去的回显）。本机这条还有没传上去的改动：
+   先用 keepCloudCopy 看看是不是别台改了我正在改的字段，是就先把云端那份另存一条。
+   （不这么做的话：本机这台"能下载、传不上去"时，下载一次就把云端的新版本记成"我已经看过了"，
+     等会儿传上去正好对得上版本，直接把别台改的字盖掉，一份副本都不留。） */
+function applyRow(r, force, keepCopy) {
   if (gone[r.id]) delete gone[r.id];          /* 云端又有这条了（别的设备用同一个 id 重建）：之前"确认没了"的记号作废，
                                                  否则上传时会被它拦住，你在这条上改的内容会被悄悄丢掉 */
   const b = base[r.id], t0 = S.tasks.find(x => x.id === r.id);
@@ -822,6 +858,7 @@ function applyRow(r, force) {
   if (!t) S.tasks.push(next);
   else if (!mine) Object.assign(t, next);
   else {
+    if (keepCopy) keepCloudCopy(r.id, r, mine);             /* 是别台改了我正在改的字段：先把云端那份另存一条，再合剩下的 */
     if (!mine.text) t.text = next.text;
     if (!mine.done) t.done = next.done;
     if (!mine.long) t.long = next.long;
@@ -882,35 +919,6 @@ async function pushDirtyOnce() {
   const moved = id => !!dirty[id] && (dirty[id]._t || 0) !== stamp[id];
   const clearSent = id => { if (!moved(id)) { delete dirty[id]; dropNote("dirty", id); } };
   const killed = id => !S.tasks.some(x => x.id === id) || !!tomb[id];
-  /* 另一台设备离线时也改过这条：谁后传谁赢会把对方写的字悄悄吞掉。
-     云端那一份另存成一条新任务，两份都留着，你自己决定删哪个。
-     只有"这次真要传的那个字段"两边不一样、而且云端那个值既不是我改之前的值、
-     也不是我改之后的值，才算真冲突 —— 别人只动了别的字段不算。 */
-  const keepCloudCopy = (id, row, mask) => {
-    const t = S.tasks.find(x => x.id === id);
-    if (!t || !row || row.deleted) return false;
-    const prev = dirty[id] && dirty[id]._prev;
-    if (!prev) return false;                            /* 不知道改动前是什么：分不清云端这个值是别人改的、
-                                                           还是我自己改之前的样子 —— 不当冲突，免得留重复任务 */
-    const cloud = { text: row.text || "", done: !!row.done, long: !!row.long };
-    const mine = { text: t.text, done: t.done, long: t.long };
-    const clash = f => mask[f] && Object.prototype.hasOwnProperty.call(prev, f) &&
-                        prev[f] !== cloud[f] && mine[f] !== cloud[f];
-    if (!clash("text") && !clash("done") && !clash("long")) return false;
-    const copy = { id: uid(), text: cloud.text, done: cloud.done, long: cloud.long,
-                   createdAt: Number(row.created_at) || Date.now(),
-                   doneAt: (row.done_at === null || row.done_at === undefined) ? null : Number(row.done_at),
-                   order: Number(row.ord) || 0 };
-    if (!copy.text) return false;
-    /* 云端这份上次已经另存过了（多标签同时撞上同一次冲突会各存一份）：不再重复存 */
-    if (S.tasks.some(x => x.id !== id && x.text === copy.text && x.createdAt === copy.createdAt &&
-                          x.done === copy.done && x.long === copy.long)) return true;
-    S.tasks.unshift(copy);
-    scheduleSave(copy.id);
-    toast("另一台设备也改过这条；那边的版本已另存为一条新任务", 8000, "bad");
-    noteProblem("「" + shortText(copy.text) + "」另一台设备也改过", "那边改的那份已经另存成一条新任务，两份都在列表里，留哪份你自己决定。");
-    return true;
-  };
   const acceptRow = (id, row) => {
     if (!row) return false;
     const b = base[id];
@@ -994,7 +1002,7 @@ async function pushDirtyOnce() {
         const row = await fetchRow(id);
         if (killed(id)) { dels.push(id); continue; }      /* 读取期间又删了：不能被旧回包复活 */
         if (row) {
-          applyRow(row, false);                           /* 只补本机没改的字段，dirty 原样保留 */
+          applyRow(row, false, true);                      /* 只补本机没改的字段，dirty 原样保留；别台改过就先另存一份 */
           syncAgain = true;                               /* 已有 base 了，紧接着把留下的字段传上去 */
         }
         /* 云端这条刚好又被彻底删了：本机新任务和 dirty 都留着，下一轮重新插入，不能凭空放生。 */
@@ -1096,7 +1104,7 @@ async function pullChanges() {
   if (!rows || !rows.length) return 0;
   let n = 0;
   for (const r of rows) {
-    if (applyRow(r)) n++;
+    if (applyRow(r, false, true)) n++;
     if (revSeen === null || r.rev > revSeen) revSeen = r.rev;
   }
   saveMaps();
@@ -1276,7 +1284,7 @@ async function reconcile() {
       const now = dirty[row.id] ? (dirty[row.id]._t || 0) : 0;
       if (now !== mark) {                            /* 等网络时你又动了这条：绝不整行硬盖 */
         if (tomb[row.id] && !row.deleted) return false;  /* 刚删掉：旧回包不许把它复活 */
-        return applyRow(row, false);                 /* 刚编辑：只补别的字段，新改动和记号都留下 */
+        return applyRow(row, false, true);            /* 刚编辑：只补别的字段，新改动和记号都留下；别台改过就先另存一份 */
       }
       return applyRow(row, true);
     };
