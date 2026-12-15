@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="92">
+<meta name="app-ver" content="93">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1326,7 +1326,7 @@ function scheduleSave(ids, fields) {
       deleted: !t && !!tomb[id], _t: d._t });
   });
   queueStateWrite(ops);
-  refreshDot();                                     /* 有待传内容时立即退出绿灯状态 */
+  refreshDot();                                     /* 有改动要传：马上重摆圆点，并从现在起给这批改动计时（20 秒内传完不亮红灯） */
   clearTimeout(saveTimer);
   saveTimer = setTimeout(syncNow, 200);
 }
@@ -1449,7 +1449,7 @@ function refreshDot() {
   if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
   if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
   for (const id in goneName) if (!dirty[id] && Date.now() - goneName[id].at > 60000) delete goneName[id];   /* 删除已经传上去满一分钟：名字忘掉 */
-  /* 红灯只是因为"还有改动没传上去"（不是断网、不是别的故障）：盯住这一批改动，20 秒都没动静就记一条待办并弹窗
+  /* 有改动没传上去（不是断网、不是别的故障，所以先不亮红灯）：盯住这一批改动，20 秒都没动静就亮红灯、记一条待办并弹窗
      （正常几秒就传完；一次请求最多等 15 秒，所以 20 秒还没动就是真卡住了） */
   const stuckNow = signedIn && navigator.onLine && !storeBroken && !opErr && !(syncErr && syncErrKind !== "busy") && hasUnsent();
   const sig = stuckNow ? stuckIds().sort().join(",") : "";
@@ -1457,7 +1457,7 @@ function refreshDot() {
   if (sig && !stuckNoted && Date.now() - stuckAt >= 20000) { stuckNoted = true; noteStuck(); }
   refreshAuthDot();
 }
-/* 你点的操作失败了：亮红灯，直到重试成功 */
+/* 你点的操作失败了：亮红灯，到下一次同步成功为止（不用你重试） */
 let opErr = false, opErrMsg = "";
 function opFailed(msg) { opErr = true; opErrMsg = msg; refreshDot(); }
 function opOk() { if (opErr) { opErr = false; opErrMsg = ""; refreshDot(); } }
@@ -1473,7 +1473,7 @@ function refreshAuthDot() {
   }
 }
 function syncFailed(msg, kind) {
-  syncErrKind = kind || "fault";                 /* busy = 正常上传中的红灯；fault = 真故障 */
+  syncErrKind = kind || "fault";                 /* busy = 还有改动没传完（20 秒内不算故障、不亮红灯）；fault = 真故障 */
   setSync("err", msg);
 }
 
@@ -1553,7 +1553,7 @@ window.addEventListener("storage", (e) => {
   if (e.key === LS && e.newValue) {
     if (!signedIn && !session) return;               /* 已退出标签不接收迟到的任务写入 */
     adoptShared();
-    refreshDot();                                 /* 另一个标签有待传内容时，这边也不能继续亮绿灯 */
+    refreshDot();                                 /* 另一个标签有改动要传：这边也马上重摆圆点、从现在起计时（那边 20 秒还没传完，这边也一样亮红灯） */
     if (!document.body.classList.contains("is-dragging")) render();
     return;
   }
