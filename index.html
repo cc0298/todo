@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="91">
+<meta name="app-ver" content="92">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -357,6 +357,18 @@ let dirty = {}, base = {}, tomb = {};
 let gone = {};                                    /* 云端亲口确认"这一行已经没有了"的条目 { id: 1 }（只在这次运行期间有效） */
 let revSeen = null, cntSeen = null;
 let syncing = false, syncAgain = false;
+/* 传不上去时越等越久：每失败一次，下一次尝试往后推（2、4、8……最多 60 秒），成功一次就恢复。
+   不这么办的话，一失败就立刻重试（断网时一秒近两百次，被服务器拒收时一秒好几次），
+   服务器一旦嫌太频繁开始拦截，就会一直是红的，直到退出登录才停。 */
+let syncWaitUntil = 0, syncFailN = 0, pushFailed = false;   /* 这个时间点之前不同步、连着失败了几次、这一轮上传有没有没传成的 */
+function syncFail() {
+  syncFailN = Math.min(syncFailN + 1, 6);
+  syncWaitUntil = Date.now() + Math.min(2000 * Math.pow(2, syncFailN - 1), 60000);
+}
+function syncOk() {                                     /* 同步恢复正常：越等越久归零；之前失败的那个操作也不再压着红灯 */
+  syncFailN = 0; syncWaitUntil = 0;
+  opErr = false; opErrMsg = "";
+}
 /* 每次退出登录 +1。同步到一半如果登录状态变了，这次同步就地作废，
    结果一律不往本机写 —— 不然退出后还会把数据"补"回来，看着像没清空。 */
 let authGen = 0;
@@ -622,7 +634,7 @@ async function refreshAfter401(gen) {
     if (!s) throw new Error("登录已过期，请重新登录");
     return s;
   } catch (e) {
-    if (e && (e.status === 400 || e.status === 403)) signOut(true);
+    if (e && (e.status === 400 || e.status === 403) && signedIn) signOut(true);   /* 续期被拒：keepFresh 里已经退出了的话就不重复 */
     throw e;
   }
 }
@@ -654,6 +666,7 @@ function signOut(silent, quiet) {
   }
   S = { v: 3, tasks: [] };
   gone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
+  syncOk();                                       /* 越等越久、操作失败的记号也归零：重新登录后马上就能传 */
   localSave(); clearMaps();
   try {                                   /* 下次登录必定先对一次账 */
     localStorage.removeItem(RECON_KEY);
@@ -708,6 +721,9 @@ async function keepFresh(force) {
     if (sameUser(latest) && latest.access_token !== oldToken && latest.expires_at - Date.now() > 60000) {
       session = latest; signedIn = true; refreshDot(); refreshAuthDot(); return session;
     }
+    /* 服务器明确说这张登录凭证作废了（400/401/403）：退出并提示重新登录。
+       不然会一直"装作登录着"，每次同步都失败，红灯永远不灭，改动也永远传不上去。 */
+    if (e && (e.status === 400 || e.status === 401 || e.status === 403) && signedIn) signOut(true);
     throw e;
   }
 }
@@ -729,7 +745,7 @@ async function api(path, opts) {
     if (gen !== authGen) throw new Error("已退出登录");
     if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
   }
-  if (!r.ok) throw new Error("请求失败 " + r.status);
+  if (!r.ok) { const err = new Error("请求失败 " + r.status); err.status = r.status; throw err; }   /* 带上状态码：提醒里才说得出是哪种失败 */
   const txt = await bodyTimeout(r.text());
   if (gen !== authGen) throw new Error("已退出登录");
   if (!txt) return null;                        /* 204 或空响应体都算成功 */
@@ -851,6 +867,7 @@ async function pushDirtyShared() {
   });
 }
 async function pushDirtyOnce() {
+  pushFailed = false;                             /* 这一轮有没有没传成的条目（有就要越等越久） */
   const ids = Object.keys(dirty);
   /* 记下这一轮开始时每条"改到第几号了"。
      传的过程中你要是又动了这条（改内容、删掉），传完就不清它的记号、留到下一轮重传；
@@ -982,7 +999,7 @@ async function pushDirtyOnce() {
     /* 这一条没传成（超时、网络抖、云端拒绝）：不能连累后面那一百条一起停。
        记号原样留着，下一轮接着传。退出登录引起的作废照旧整体中断。 */
     if (/退出登录/.test(String((e && e.message) || ""))) throw e;
-    syncAgain = true;
+    syncAgain = true; pushFailed = true;
    }
   }
   /* 删除：一批一起传（50 条一个请求）。删了就是删了，别的设备改过它也不复活。
@@ -1084,7 +1101,7 @@ async function pullChanges() {
 /* ---------- 一次完整的同步：先传本机改的，再拿云端变的；到点了再跟云端对一次账 ----------
    recon：false = 到点才对账（登录后、每 1 小时）；"stale" = 云端条数跟本机对不上了，最快 3 秒就对一次 */
 async function syncNow(recon) {
-  if (!signedIn) return;
+  if (!signedIn || Date.now() < syncWaitUntil) return;   /* 刚失败过：等够了再试，别疯狂重试 */
   if (syncing) { syncAgain = true; return; }
   syncing = true;
   const gen = authGen;                            /* 这次同步属于哪次登录 */
@@ -1113,8 +1130,12 @@ async function syncNow(recon) {
       pendingOps = [];                              /* 这些操作已随本次同步落库，别再排队重复上传 */
       if (!document.body.classList.contains("is-dragging")) render();
     }
-    if (res.partial || hasUnsent()) syncFailed("还有改动没传上去", "busy");
+    if (res.partial || hasUnsent()) {
+      syncFailed("还有改动没传上去", "busy");
+      if (pushFailed) syncFail();                  /* 这一轮有没传成的：下一轮越等越久 */
+    }
     else {
+      syncOk();
       setSync("on", "一切正常");
       if (sent > 0 || got > 0 || (rc && (rc.updated > 0 || rc.removed > 0))) blinkDot();
       /* 本轮确有上传或下载、且本机没有待传才闪一次；上传下载同时发生也只闪一次。 */
@@ -1125,6 +1146,7 @@ async function syncNow(recon) {
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
     syncFailed(whyFailed(e));
+    syncFail();                                   /* 这一轮没成：下一轮越等越久 */
   }
   finally {
     syncing = false;
@@ -1166,7 +1188,7 @@ async function apiRange(path) {
     if (gen !== authGen) throw new Error("已退出登录");
     if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
   }
-  if (!r.ok) throw new Error("请求失败 " + r.status);
+  if (!r.ok) { const err = new Error("请求失败 " + r.status); err.status = r.status; throw err; }   /* 带上状态码：提醒里才说得出是哪种失败 */
   const txt = await bodyTimeout(r.text());
   if (gen !== authGen) throw new Error("已退出登录");
   let rows = [];
@@ -1317,12 +1339,16 @@ function blinkDot() {
   blinkTimer = setTimeout(() => b.classList.remove("blink"), 950);
 }
 let syncErr = false, syncErrAt = 0, syncText = "", syncErrKind = "";
-/* 失败原因翻成一句人话：红灯时写进自动加的那条待办里 */
+/* 失败原因翻成一句人话：红灯时写进自动加的那条待办里。
+   以前不管什么都写"网络不通"，明明有网也这么说，看不出真正原因。现在按实际情况分开写。 */
 function whyFailed(e) {
-  const m = String((e && e.message) || "");
-  if (m === "登录已过期，请重新登录" || m === "未登录" || m === "已退出登录") return "请重新登录";
-  if (/请求失败/.test(m)) return "云端服务器没响应 · 请稍后重试";
-  return "网络不通 · 请检查网络";
+  const m = String((e && e.message) || ""), st = (e && e.status) || 0;
+  if (m === "登录已过期，请重新登录" || m === "未登录" || m === "已退出登录" || st === 401 || st === 403) return "登录失效了 · 请重新登录";
+  if (st === 429) return "云端嫌太频繁，暂时拒收 · 过一会儿会自己恢复";
+  if (st >= 500) return "云端出错了 · 过一会儿会自己恢复";
+  if (st >= 400) return "云端拒绝了这次请求";
+  if ((e && e.name) === "AbortError" || /超时/.test(m)) return "等云端回话超时了 · 网络可能不稳";
+  return "连不上云端 · 网络可能不稳";
 }
 function setSync(state, text) {
   syncText = text;                                 /* 详细状态：红灯时写进自动加的那条待办里 */
@@ -1403,10 +1429,13 @@ function noteIfKickedOut() {
     (k.kicked ? "被强制退出一般是登录凭证失效了，比如太久没用或者换过密码。" : ""));
 }
 function refreshDot() {
-  /* 绿灯 = 已登录、网络正常、没有同步错误、也没有任何待传内容；否则保持红灯。
-     本机存不进去也算红灯 —— 那种情况下数据只在内存里，一关网页就没了。
-     opErr = 你刚点的操作（恢复 / 清空 / 读最近删除）失败了：一直红到你重试成功，不被每秒的心跳检查悄悄灭掉。 */
-  const bad = !navigator.onLine || syncErr || opErr || storeBroken || (!signedIn && !session) || hasUnsent();
+  /* 红灯 = 断网、本机存不进去（数据只在内存里）、没登录、同步真出了错、你点的操作失败了，
+     或者同一批改动 20 秒还没传上去。
+     正在上传的那几秒不算红灯 —— 不然每次改完灯都红一阵，分不清是"正在传"还是"出事了"。
+     opErr = 你刚点的操作（恢复 / 清空 / 读最近删除）失败了：红到下一次同步成功为止（不用你重试）。 */
+  const unsentLong = !!stuckSig && Date.now() - stuckAt >= 20000;       /* 同一批改动 20 秒没动 */
+  const bad = !navigator.onLine || storeBroken || (!signedIn && !session) || opErr ||
+              (syncErr && syncErrKind !== "busy") || (hasUnsent() && unsentLong);
   $("btnMore").classList.toggle("warn", bad);
   /* 红灯的原因，按紧急程度排 —— 存不进去（数据可能丢）> 断网 > 操作失败 > 同步出错（原因）> 有改动没传上去（结果） */
   const why = storeBroken ? "本机存不进去 · 改动可能会丢，请先点手动备份"
@@ -1466,7 +1495,7 @@ async function cloudHead() {
     if (gen !== authGen) throw new Error("已退出登录");
     if (r.status === 401) { signOut(true); throw new Error("登录已过期，请重新登录"); }
   }
-  if (!r.ok) throw new Error("请求失败 " + r.status);
+  if (!r.ok) { const err = new Error("请求失败 " + r.status); err.status = r.status; throw err; }   /* 带上状态码：提醒里才说得出是哪种失败 */
   const rows = await bodyTimeout(r.json()).catch(() => []);
   if (gen !== authGen) throw new Error("已退出登录");
   const maxRev = rows && rows.length ? Number(rows[0].rev) : 0;
@@ -1489,9 +1518,11 @@ async function syncTickOnce() {
   refreshDot();                                                    /* 每轮都把圆点摆对，网络状态变了马上反映 */
   tickN++;
   if (idleTicks > 20 && tickN % 3) return;                         /* 20 秒没变化了：每 3 轮才真查一次 */
+  if (Date.now() < syncWaitUntil) return;                          /* 刚失败过：等够了再试，别疯狂重试 */
   if (hasUnsent()) { syncNow(); return; }                          /* 有没传上去的，直接传 */
   try {
     const h = await cloudHead();
+    syncOk();                                                      /* 云端答上话了：之前的失败一笔勾销 */
     const changed = revSeen === null || h.maxRev !== revSeen ||
                     (h.cnt !== null && cntSeen !== null && h.cnt !== cntSeen);
     /* 云端最大的版本号"倒退了" = 那一行被彻底删掉了（清空最近删除）。把"我看到第几版"也跟着调低，
@@ -1513,6 +1544,7 @@ async function syncTickOnce() {
   } catch (e) {
     if (!signedIn) return;                        /* 退出登录引起的作废，不算网络异常 */
     syncFailed(whyFailed(e));
+    syncFail();                                   /* 没答上话：下一轮越等越久 */
   }
 }
 setInterval(syncTick, POLL_MS);
@@ -1553,6 +1585,7 @@ window.addEventListener("offline", () => {
 window.addEventListener("online", () => {
   refreshDot();
   if (!signedIn) { syncErr = false; setSync("no", "点这里登录，登录后自动同步"); return; }
+  syncOk();                                       /* 网络回来了：之前的失败一笔勾销，马上就试 */
   syncNow();
 });
 
@@ -2419,12 +2452,14 @@ async function initAuth() {
     await keepFresh();
     await syncNow();
   } catch (e) {
-    /* 只有服务器明确说"登录凭证无效"（400/401）才退出；
-       断网、超时、限流、500 等故障都保留本机数据和未上传修改，等下次再试。 */
-    if (e && (e.status === 400 || e.status === 401)) signOut(true);
-    else {
+    /* 只有服务器明确说"登录凭证无效"（400/401/403）才退出；
+       断网、超时、限流、500 等故障都保留本机数据和未上传修改，等下次再试。
+       凭证无效时 keepFresh 里已经退出了，这里不重复退、也不再多报一次错。 */
+    if (e && (e.status === 400 || e.status === 401 || e.status === 403) && signedIn) signOut(true);
+    else if (signedIn) {
       signedIn = !!session; refreshDot(); refreshAuthDot();
       syncFailed(whyFailed(e));
+      syncFail();                                 /* 开页就没能对上云端：下一轮越等越久 */
     }
   }
 }
