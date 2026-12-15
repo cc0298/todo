@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="86">
+<meta name="app-ver" content="87">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1306,7 +1306,7 @@ function blinkDot() {
   blinkTimer = setTimeout(() => b.classList.remove("blink"), 950);
 }
 let syncErr = false, syncErrAt = 0, syncText = "", syncErrKind = "";
-/* 失败原因翻成一句人话：红灯亮的时候，鼠标放在齿轮上就能看到为什么 */
+/* 失败原因翻成一句人话：红灯时写进自动加的那条待办里 */
 function whyFailed(e) {
   const m = String((e && e.message) || "");
   if (m === "登录已过期，请重新登录" || m === "未登录" || m === "已退出登录") return "请重新登录";
@@ -1314,7 +1314,7 @@ function whyFailed(e) {
   return "网络不通 · 请检查网络";
 }
 function setSync(state, text) {
-  syncText = text;                                 /* 详细状态：红灯时写在菜单里 */
+  syncText = text;                                 /* 详细状态：红灯时写进自动加的那条待办里 */
   if (state === "err" && !syncErr) { syncErr = true; syncErrAt = Date.now(); }
   if (state === "on" && syncErr) {                 /* 刚从失败里恢复：红点灭掉，同时告诉你一声 */
     const long = Date.now() - syncErrAt > 3000;    /* 闪断不到 3 秒的不打扰 */
@@ -1325,7 +1325,7 @@ function setSync(state, text) {
   refreshDot();
 }
 /* ---------- 红灯持续超过 3 秒：自动在待办最上面加一条，写清原因 ----------
-   云端的红灯记录得用电脑才查得到，不如直接写成一条待办：哪台设备出事，哪台设备的列表最上面就有。
+   哪台设备出事，哪台设备的列表最上面就有，手机上直接看得到。
    它就是一条普通待办，网好了照常同步；好了以后不删，留给你自己处理。
    标题相同的那条还在列表里（没完成、没删），同一次红灯就不再重复加；"正在上传"那一瞬间不算出事。 */
 let redKey = "", redAt = 0, redNoted = false;   /* 这次红灯的原因（不算真出事 = 空串）、从什么时候开始、这次记过没有 */
