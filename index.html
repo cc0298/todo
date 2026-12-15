@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="93">
+<meta name="app-ver" content="94">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -365,6 +365,11 @@ function syncFail() {
   syncFailN = Math.min(syncFailN + 1, 6);
   syncWaitUntil = Date.now() + Math.min(2000 * Math.pow(2, syncFailN - 1), 60000);
 }
+/* 这次失败要不要马上当回事。
+   手机网络常抖一下：这次没问成，过两秒再问就好了。只失败了一次、而且是一问就被拒的，先不当回事 ——
+   不亮红灯、不加提醒、不弹"同步已恢复"，等一会儿再试；连着失败两次才算真出事，从第二次起照旧亮红灯。
+   一等就等满 15 秒没回话（超时）的不算抖：那是真卡住了，第一次就亮红灯。 */
+const firstBlip = e => syncFailN === 0 && (e && e.name) !== "AbortError" && !/超时/.test(String((e && e.message) || ""));
 function syncOk() {                                     /* 同步恢复正常：越等越久归零；之前失败的那个操作也不再压着红灯 */
   syncFailN = 0; syncWaitUntil = 0;
   opErr = false; opErrMsg = "";
@@ -1145,6 +1150,7 @@ async function syncNow(recon) {
     });
   } catch (e) {
     if (gen !== authGen) return;                  /* 退出登录引起的作废，不算失败 */
+    if (firstBlip(e)) { syncFail(); return; }     /* 只抖了一下：不亮红灯，等会儿再试（见 firstBlip） */
     syncFailed(whyFailed(e));
     syncFail();                                   /* 这一轮没成：下一轮越等越久 */
   }
@@ -1431,6 +1437,7 @@ function noteIfKickedOut() {
 function refreshDot() {
   /* 红灯 = 断网、本机存不进去（数据只在内存里）、没登录、同步真出了错、你点的操作失败了，
      或者同一批改动 20 秒还没传上去。
+     "同步出了错"是连着失败两次、或者一次就等满 15 秒没回话；只失败一次不算，不亮红灯（见 firstBlip）。
      正在上传的那几秒不算红灯 —— 不然每次改完灯都红一阵，分不清是"正在传"还是"出事了"。
      opErr = 你刚点的操作（恢复 / 清空 / 读最近删除）失败了：红到下一次同步成功为止（不用你重试）。 */
   const unsentLong = !!stuckSig && Date.now() - stuckAt >= 20000;       /* 同一批改动 20 秒没动 */
@@ -1517,8 +1524,8 @@ async function syncTickOnce() {
   if (detailId !== null) return;                                   /* 二级页面开着：先别动列表 */
   refreshDot();                                                    /* 每轮都把圆点摆对，网络状态变了马上反映 */
   tickN++;
-  if (idleTicks > 20 && tickN % 3) return;                         /* 20 秒没变化了：每 3 轮才真查一次 */
-  if (Date.now() < syncWaitUntil) return;                          /* 刚失败过：等够了再试，别疯狂重试 */
+    if (Date.now() < syncWaitUntil) return;                          /* 刚失败过：等够了再试，别疯狂重试 */
+    if (idleTicks > 20 && tickN % 3 && syncFailN === 0) return;     /* 20 秒没变化了：每 3 轮才真查一次（刚失败过的那个不用等：一到点马上查） */
   if (hasUnsent()) { syncNow(); return; }                          /* 有没传上去的，直接传 */
   try {
     const h = await cloudHead();
@@ -1543,6 +1550,7 @@ async function syncTickOnce() {
     else if (syncErr) setSync("on", "一切正常");               /* 网络回来了，红点灭掉 */
   } catch (e) {
     if (!signedIn) return;                        /* 退出登录引起的作废，不算网络异常 */
+    if (firstBlip(e)) { syncFail(); return; }     /* 只抖了一下：不亮红灯，等会儿再试（见 firstBlip） */
     syncFailed(whyFailed(e));
     syncFail();                                   /* 没答上话：下一轮越等越久 */
   }
@@ -2458,7 +2466,7 @@ async function initAuth() {
     if (e && (e.status === 400 || e.status === 401 || e.status === 403) && signedIn) signOut(true);
     else if (signedIn) {
       signedIn = !!session; refreshDot(); refreshAuthDot();
-      syncFailed(whyFailed(e));
+      if (!firstBlip(e)) syncFailed(whyFailed(e)); /* 只抖了一下：不亮红灯，等会儿再试（见 firstBlip） */
       syncFail();                                 /* 开页就没能对上云端：下一轮越等越久 */
     }
   }
