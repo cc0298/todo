@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="81">
+<meta name="app-ver" content="82">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -2475,19 +2475,6 @@ document.addEventListener("visibilitychange", () => {
 });
 
 initAuth();
-/* 高度校准：键盘收起、地址栏收放之后，100dvh 偶尔不跟着变（多出约 50px），把底部输入栏顶出屏幕。
-   拿浏览器报的实际可见高度来核对：对不上就把 .app 钉成实际高度，对得上就什么都不动。
-   只管 .app 的高度，不碰数据和同步。 */
-function fitAppHeight() {
-  const app = document.querySelector(".app");
-  const h = window.innerHeight;
-  if (Math.abs(app.clientHeight - h) > 1) app.style.height = h + "px";
-}
-fitAppHeight();
-window.addEventListener("resize", fitAppHeight);
-window.addEventListener("pageshow", fitAppHeight);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") fitAppHeight(); });
-if (window.visualViewport) window.visualViewport.addEventListener("resize", fitAppHeight);   /* 键盘收起后会响一次 */
 window.addEventListener("resize", layoutRules);
 </script>
 </body>
