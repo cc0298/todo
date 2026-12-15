@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="82">
+<meta name="app-ver" content="83">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1329,6 +1329,26 @@ function setSync(state, text) {
   }
   refreshDot();
 }
+/* ---------- 红灯持续超过 3 秒：自动在待办最上面加一条，写清原因 ----------
+   云端的红灯记录得用电脑才查得到，不如直接写成一条待办：哪台设备出事，哪台设备的列表最上面就有。
+   它就是一条普通待办，网好了照常同步；好了以后不删，留给你自己处理。
+   标题相同的那条还在列表里（没完成、没删），同一次红灯就不再重复加；"正在上传"那一瞬间不算出事。 */
+let redKey = "", redAt = 0, redNoted = false;   /* 这次红灯的原因（不算真出事 = 空串）、从什么时候开始、这次记过没有 */
+function noteRed(why) {
+  const head = "⚠️ " + why;
+  if (S.tasks.some(t => !t.done && String(t.text || "").split("\n")[0] === head)) return;
+  const ids = Object.keys(dirty);
+  const stuck = ids.length ? "\n当时还有 " + ids.length + " 条改动没传上去：" +
+    ids.slice(0, 8).map(id => {
+      const t = S.tasks.find(x => x.id === id);
+      return t ? ("「" + String(t.text || "").split("\n")[0].slice(0, 12) + "」") : "一条已经不在列表里的任务";
+    }).join(" ") + (ids.length > 8 ? " ……" : "") : "";
+  const id = uid();
+  S.tasks.unshift({ id: id, text: head + "\n" + fullDate(Date.now()) + "，这台设备亮了红灯，这一条是自动记下来的。" + stuck +
+                          "\n恢复正常后它不会自己消失，不需要就删掉。",
+                    done: false, long: false, createdAt: Date.now(), doneAt: null, order: nextOrder() });
+  scheduleSave(id);
+}
 function refreshDot() {
   /* 绿灯 = 已登录、网络正常、没有同步错误、也没有任何待传内容；否则保持红灯。
      本机存不进去也算红灯 —— 那种情况下数据只在内存里，一关网页就没了。
@@ -1349,6 +1369,10 @@ function refreshDot() {
     wr.style.display = bad ? "block" : "none";
   }
   reportDiag(bad, why);                         /* 红灯时把现场悄悄存到云端，下次不用你截图 */
+  /* 真出事（断网 / 同步出错 / 操作失败 / 本机存不进去）而且已登录，红灯持续超过 3 秒：记一条待办 */
+  const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
+  if (key !== redKey) { redKey = key; redAt = key ? Date.now() : 0; redNoted = false; }
+  if (key && !redNoted && Date.now() - redAt >= 3000) { redNoted = true; noteRed(why); }
   refreshAuthDot();
 }
 /* ---------- 红灯现场自动存到云端 ----------
