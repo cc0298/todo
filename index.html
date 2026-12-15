@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="83">
+<meta name="app-ver" content="84">
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -93,9 +93,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .menu .led::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c3cadb; }
 .menu .led.on::before { background: #34c77b; }
 .menu .led.err::before { background: #ef5b5b; }
-/* 红灯原因：手机上看不到鼠标悬停提示，所以把原因直接写进菜单里 */
-.menu .whyred { padding: 8px 12px 6px; font-size: 12.5px; line-height: 1.55; color: #c0392b;
-                 white-space: pre-wrap; max-width: 260px; word-break: break-all; }
 
 /* ---------- 登录框 ---------- */
 .dlg { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center;
@@ -258,8 +255,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   </form>
 
   <div class="menu hide" id="menu">
-    <div class="whyred" id="whyRed" style="display:none"></div>
-    <div class="whyred" id="whyDetail" style="display:none"></div>
     <button id="btnLogout" aria-label="账号"><span class="led" id="ledAuth"></span><span id="authText">退出登录</span></button>
     <button id="btnBackup" aria-label="手动备份"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg><span>手动备份</span></button>
     <button id="btnBin" aria-label="最近删除"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.8 7l.8 12.5h8.8L17.2 7M10 11v5.5M14 11v5.5"/></svg><span>最近删除</span></button>
@@ -1362,12 +1357,6 @@ function refreshDot() {
     : syncErr ? syncText
     : hasUnsent() ? "还有改动没传上去"
     : syncText;
-  /* 红灯时把原因直接写进菜单里，卡住的是哪几条也一并列出 */
-  const wr = $("whyRed");
-  if (wr) {
-    wr.textContent = bad ? ("红灯原因：" + why) : "";
-    wr.style.display = bad ? "block" : "none";
-  }
   reportDiag(bad, why);                         /* 红灯时把现场悄悄存到云端，下次不用你截图 */
   /* 真出事（断网 / 同步出错 / 操作失败 / 本机存不进去）而且已登录，红灯持续超过 3 秒：记一条待办 */
   const key = signedIn && (storeBroken || !navigator.onLine || opErr || (syncErr && syncErrKind !== "busy")) ? why : "";
@@ -1438,20 +1427,6 @@ function pullDiag() {
       if (session && session.user) session.user.user_metadata = u.user_metadata;
     }).catch(() => {});
   } catch (e) { return Promise.resolve(); }
-}
-/* 卡住的是哪几条：只在菜单打开那一刻算一次，写死在下面那个框里 ——
-   不跟着每秒的心跳重算，不然内容会一闪就被覆盖掉，手机上根本来不及看。 */
-function fillWhyDetail() {
-  const d = $("whyDetail");
-  if (!d) return;
-  const ids = Object.keys(dirty);
-  if (!ids.length) { d.textContent = ""; d.style.display = "none"; return; }
-  const desc = ids.slice(0, 8).map(id => {
-    const t = S.tasks.find(x => x.id === id);
-    return t ? ("「" + String(t.text || "").slice(0, 12) + "」") : "一条已经不在列表里的任务";
-  });
-  d.textContent = "还有 " + ids.length + " 条改动没传到云端：\n" + desc.join("\n") + (ids.length > 8 ? "\n……还有 " + (ids.length - 8) + " 条" : "");
-  d.style.display = "block";
 }
 /* 你点的操作失败了：亮红灯，直到重试成功 */
 let opErr = false, opErrMsg = "";
@@ -2109,7 +2084,7 @@ $("seg").onclick = (e) => {
   clearTimeout(armTimer); cancelPress(); render();
 };
 
-$("btnMore").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("hide"); if (!$("menu").classList.contains("hide")) fillWhyDetail(); };
+$("btnMore").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("hide"); };
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#menu")) $("menu").classList.add("hide");
 });
@@ -2499,6 +2474,42 @@ document.addEventListener("visibilitychange", () => {
 });
 
 initAuth();
+/* 键盘弹出来时，浏览器默认把整页往上顶，顶栏和最上面的待办就被顶出屏幕。
+   上面 viewport 里写了 interactive-widget=resizes-content：让浏览器把页面压矮，不往上顶。
+   这里再兜一道底：万一浏览器不听，或者下面有别的东西挡着，就按"真正看得见的高度"把页面压矮，
+   再把被顶上去的页面拉回最上面；实在拉不回来，这次键盘开着期间就不再折腾，退回浏览器原来的做法。 */
+let fitOK = true;                                            /* 这次键盘开着期间，页面还拉得回最上面吗 */
+function fitToView() {
+  const vv = window.visualViewport, app = document.querySelector(".app");
+  if (!vv || !app) return;
+  if (Math.abs(vv.scale - 1) > 0.01) return;                 /* 双指放大时不插手 */
+  const h = Math.round(vv.height);
+  if (h >= window.innerHeight - 1) {                         /* 下面没东西挡着：交回给 100dvh */
+    fitOK = true;
+    if (app.style.height) app.style.height = "";
+    return;
+  }
+  if (!fitOK) return;
+  app.style.height = h + "px";                               /* 下面被挡住了：页面缩到看得见的那一段 */
+  unpush();
+  setTimeout(() => {                                         /* 稍等再看一眼：真拉回来了才保留 */
+    if (Math.round(vv.height) >= window.innerHeight - 1) return;        /* 键盘已经收起，下次调用会恢复原样 */
+    unpush();
+    requestAnimationFrame(() => {
+      if (Math.round(vv.height) >= window.innerHeight - 1) return;
+      if (window.scrollY > 1 || vv.pageTop > 1) { app.style.height = ""; fitOK = false; }
+    });
+  }, 150);
+}
+function unpush() {                                          /* 浏览器把页面顶上去的，拉回最上面 */
+  if (window.scrollY) window.scrollTo(0, 0);
+  if (window.visualViewport.pageTop > 1 && typeof window.visualViewport.scrollTo === "function") window.visualViewport.scrollTo(0, 0);
+}
+fitToView();
+if (window.visualViewport) ["resize", "scroll"].forEach(ev => window.visualViewport.addEventListener(ev, fitToView));
+window.addEventListener("resize", fitToView);
+window.addEventListener("scroll", fitToView);
+setInterval(fitToView, 1000);
 window.addEventListener("resize", layoutRules);
 </script>
 </body>
