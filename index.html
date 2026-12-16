@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="97"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="98"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1361,6 +1361,7 @@ function whyFailed(e) {
   if (st >= 500) return "云端出错了 · 过一会儿会自己恢复";
   if (st >= 400) return "云端拒绝了这次请求";
   if (m === "云端没回话") return "云端没回话 · 请再看一眼最近删除";
+  if (m === "云端回话看不懂") return "云端回话看不懂";
   if ((e && e.name) === "AbortError" || /超时/.test(m)) return "等云端回话超时了 · 网络可能不稳";
   return "连不上云端 · 网络可能不稳";
 }
@@ -2206,6 +2207,7 @@ function binTime(iso) {                  /* 云端记的"最后修改时间" = �
 }
 const BIN_MAX_PAGES = 400;                         /* 最多读 400 页 × 500 条 = 20 万条 */
 let binTrunc = false;                              /* 超过上限没读全：标题上要说一声，不悄悄少给 */
+let binFailed = false;                              /* 这次没读成（断网、云端出错、回话看不懂）：不能显示成“暂无删除” */
 async function loadBin(expectedSeq) {
   /* 一页一页全读回来：不管最近删除里攒了多少，点进去看到的就是全的 */
   const my = expectedSeq === undefined ? binSeq : expectedSeq;
@@ -2215,7 +2217,8 @@ async function loadBin(expectedSeq) {
     let q = TABLE + "?select=id,text,updated_at&user_id=eq." + session.user.id + "&deleted=eq.true&order=id.asc&limit=500";
     if (lastId) q += "&id=gt." + encodeURIComponent(lastId);
     const r = await api(q);
-    if (!r || !r.length) break;
+    if (!Array.isArray(r)) throw new Error("云端回话看不懂");   /* 云端没回一份看得懂的清单：不知道里面有没有东西，不能当成空的 */
+    if (!r.length) break;
     for (const x of r) rows.push(x);
     if (r.length < 500) break;
     lastId = r[r.length - 1].id;
@@ -2227,13 +2230,13 @@ async function loadBin(expectedSeq) {
 }
 function renderBin() {
   const box = $("binList"); box.innerHTML = "";
-  $("binTitle").textContent = "最近删除（" + binRows.length + " 条" + (binTrunc ? "，未读全" : "") + "）";
+  $("binTitle").textContent = binFailed ? "最近删除" : "最近删除（" + binRows.length + " 条" + (binTrunc ? "，未读全" : "") + "）";
   const eb = $("binEmpty");
   eb.disabled = !binRows.length;
   if (!binArm) { eb.textContent = "清空最近删除"; eb.classList.remove("arm"); }
   if (!binRows.length) {
     const d = document.createElement("div");
-    d.className = "bin-none"; d.textContent = "暂无删除";
+    d.className = "bin-none"; d.textContent = binFailed ? "这次没读到，不代表是空的" : "暂无删除";
     box.appendChild(d); return;
   }
   for (const r of binRows) {
@@ -2261,7 +2264,7 @@ async function openBin() {
   $("binMsg").textContent = "正在读取…";
   $("binMsg").onclick = null; $("binMsg").style.cursor = "";
   $("binList").innerHTML = ""; $("binTitle").textContent = "最近删除";
-  binRows = []; binTrunc = false;                 /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
+  binRows = []; binTrunc = false; binFailed = false;   /* 旧名单先清掉：读失败就明说失败，绝不拿上次那几行糊弄 */
   renderBin();
   try {
     /* 刚删掉、还没传上去的：先传完再读，不然云端只有一部分，最近删除会少几条。
@@ -2282,7 +2285,7 @@ async function openBin() {
     opOk();
   } catch (e) {
     if (my !== binSeq) return;
-    binRows = [];
+    binRows = []; binFailed = true;
     $("binMsg").textContent = "读取失败 · " + whyFailed(e) + "，点这里重试";
     $("binMsg").style.cursor = "pointer";
     $("binMsg").onclick = () => { openBin(); };
@@ -2294,7 +2297,7 @@ function closeBin() {
   binSeq++;                                      /* 让已经开始的旧读取失效 */
   $("bin").classList.add("hide");
   binDisarm();
-  binRows = []; binTrunc = false;             /* 关掉就不留数据 */
+  binRows = []; binTrunc = false; binFailed = false;   /* 关掉就不留数据 */
   $("binList").innerHTML = ""; $("binMsg").textContent = "";
 }
 async function restoreRow(id) {
