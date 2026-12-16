@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="96"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="97"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1360,6 +1360,7 @@ function whyFailed(e) {
   if (st === 429) return "云端嫌太频繁，暂时拒收 · 过一会儿会自己恢复";
   if (st >= 500) return "云端出错了 · 过一会儿会自己恢复";
   if (st >= 400) return "云端拒绝了这次请求";
+  if (m === "云端没回话") return "云端没回话 · 请再看一眼最近删除";
   if ((e && e.name) === "AbortError" || /超时/.test(m)) return "等云端回话超时了 · 网络可能不稳";
   return "连不上云端 · 网络可能不稳";
 }
@@ -1565,7 +1566,7 @@ async function syncTickOnce() {
 setInterval(syncTick, POLL_MS);
 /* 另一个标签保存了任务：接上最新状态；退出和令牌更新也在这里同步。 */
 window.addEventListener("storage", (e) => {
-  if (e.key === LS && e.newValue) {
+  if ((e.key === LS || e.key === DIRTY_KEY) && e.newValue) {   /* 改动传完了只会动“没传完的记号”，不动列表：这时也要读一遍，不然后台窗口会一直以为还没传完 */
     if (!signedIn && !session) return;               /* 已退出标签不接收迟到的任务写入 */
     adoptShared();
     refreshDot();                                 /* 另一个标签有改动要传：这边也马上重摆圆点、从现在起计时（那边 20 秒还没传完，这边也一样亮红灯） */
@@ -1573,7 +1574,14 @@ window.addEventListener("storage", (e) => {
     return;
   }
   if (e.key !== AUTH_KEY) return;
-  if (!e.newValue) { if (signedIn || session) signOut(true, true); return; }   /* 另一个窗口自己点了退出：那边已经提示过，这边不再重复提示 */
+  if (!e.newValue) {                                /* 另一个窗口退出了。这条消息可能是它很早以前发的（这个窗口刚从后台睡醒）：先看现在的事实 */
+    const now = loadSession();
+    if (now && now.user && session && session.user && now.user.id === session.user.id) {   /* 同一个账号后来又登录了：这条“退出”已经过时，照常接着用，不退出 */
+      session = now; signedIn = true; refreshDot(); refreshAuthDot(); return;
+    }
+    if (signedIn || session) signOut(true, true);    /* 那边已经提示过，这边不再重复提示 */
+    return;
+  }
   const s = loadSession();
   if (s && (!session || (s.user && session.user && s.user.id === session.user.id))) {
     session = s; signedIn = true; refreshDot(); refreshAuthDot();
@@ -1650,6 +1658,7 @@ function render() {
     '</div>').join("");
 
   $("input").placeholder = !signedIn ? "登录后才能添加任务" : (ui.view === "long" ? "添加长期任务" : "添加任务");
+  $("addForm").classList.toggle("hide", ui.view === "done");   /* “完成”页不放输入框：在这儿打字，新任务会跑到“短期”，看着像丢了 */
   layoutRules();
 }
 
@@ -1666,8 +1675,10 @@ function layoutRules() {
     const rh = first.getBoundingClientRect().height;
     const gap = parseFloat(getComputedStyle(first).marginBottom) || 0;
     step = rh + gap;
-    const n = list.querySelectorAll(".row").length;
-    y0 = list.offsetTop + pt + n * step - gap;
+    /* 从最后一条任务的真实下沿开始画：中间有占两行的长任务时，线才不会画到任务身上。
+       （加上已经滚上去的距离，和以前一样：列表一屏放不下、最后一项被顶出屏幕时不画线。） */
+    const all = list.querySelectorAll(".row");
+    y0 = all[all.length - 1].getBoundingClientRect().bottom - app.getBoundingClientRect().top + list.scrollTop;
   } else {
     step = 54; y0 = list.offsetTop + pt;
   }
@@ -1881,12 +1892,20 @@ function startDrag(p) {
   clearTimeout(armTimer);
   const row = p.row, r = row.getBoundingClientRect();
   const rows = Array.from($("list").querySelectorAll(".row"));
+  const idx = rows.indexOf(row);
+  const rects = rows.map(x => x.getBoundingClientRect());
+  const gap = parseFloat(getComputedStyle(row).marginBottom) || 0;
   dg = {
     el: row, id: p.id, kind: p.kind,
-    idx: rows.indexOf(row), target: rows.indexOf(row),
+    idx: idx, target: idx,
     rows: rows.filter(x => x !== row),
     base: r.top, offY: p.startY - r.top,
-    h: r.height + (parseFloat(getComputedStyle(row).marginBottom) || 0),
+    h: r.height + gap, rh: r.height,
+    /* 按每一行的真实位置算，不再按“每行一样高”估 —— 长任务占两行，比普通任务高 20 像素。
+       每两行之间那条缝的正中间算一条分界线：被拖的这一条的正中央越过了几条线，就落到第几行。 */
+    lines: rects.slice(1).map((q, i) => (rects[i].bottom + q.top) / 2),
+    minDy: rects[0].top - r.top,                    /* 上沿顶到第一行的上沿 */
+    maxDy: rects[rects.length - 1].top - r.top,     /* 上沿顶到最后一行的上沿 */
     w: r.width, left: r.left, moved: false, raf: 0, lastY: p.lastY
   };
   /* 占位保持列表高度；拖动中锁滚动，避免重叠和跳变。 */
@@ -1971,6 +1990,14 @@ function touchRelease(e) {
 document.addEventListener("touchend", touchRelease);
 document.addEventListener("touchcancel", touchRelease);
 
+/* 拖到一半窗口被切走（切去别的程序、锁屏、来了电话），“松手”就收不到了。
+   不这么兜底的话，网页会一直以为你还在拖：列表不让滑、不更新，只能重新打开。 */
+window.addEventListener("blur", () => { if (dg) endDrag(true); cancelPress(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") return;
+  if (dg) endDrag(true); cancelPress();
+});
+
 $("list").addEventListener("dragstart", (e) => e.preventDefault());
 $("list").addEventListener("contextmenu", (e) => { if (press || dg) e.preventDefault(); });
 document.addEventListener("selectstart", (e) => { if (press || dg) e.preventDefault(); });
@@ -1980,13 +2007,13 @@ function dragFrame() {
   dg.raf = 0;
   let dy = dg.lastY - dg.offY - dg.base;
   /* 硬限制：不许拖出当前列表的范围，防止跑到屏幕外。 */
-  const minDy = -dg.idx * dg.h;
-  const maxDy = (dg.rows.length - dg.idx) * dg.h;
-  if (dy < minDy) dy = minDy;
-  if (dy > maxDy) dy = maxDy;
+  if (dy < dg.minDy) dy = dg.minDy;
+  if (dy > dg.maxDy) dy = dg.maxDy;
   if (Math.abs(dy) > 3) dg.moved = true;
   dg.el.style.transform = "translateY(" + dy + "px)";
-  const t = Math.max(0, Math.min(dg.rows.length, Math.round(dy / dg.h) + dg.idx));
+  const mid = dg.base + dy + dg.rh / 2;              /* 被拖这一条的正中央现在在哪儿 */
+  let t = 0;
+  for (const b of dg.lines) if (mid >= b) t++;        /* 越过了几条分界线，就落到第几行 */
   if (t !== dg.target) { dg.target = t; layoutShift(); }
 }
 
@@ -1999,11 +2026,12 @@ function layoutShift() {
   });
 }
 
-function endDrag() {
+function endDrag(cancel) {
   if (!dg) return;
   const d = dg;
   if (d.raf) cancelAnimationFrame(d.raf);
-  dragFrame();                              /* 松手前补上最后一帧，快速拖动也不丢位置 */
+  if (cancel) { d.target = d.idx; d.moved = false; }   /* 被打断的拖动（窗口被切走，收不到“松手”）：放回原位，不保存 */
+  else dragFrame();                         /* 松手前补上最后一帧，快速拖动也不丢位置 */
   dg = null;
   suppressClick = true; clearTimeout(suppressTimer);
   suppressTimer = setTimeout(() => { suppressClick = false; }, 250);
@@ -2134,6 +2162,7 @@ $("list").addEventListener("touchend", (e) => {
 $("seg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   ui.view = b.dataset.v; armId = null;
+  if (ui.view === "done" && typingId) { typingId = null; $("input").value = ""; }   /* 切到“完成”页 = 这一条打完了：它早就存进“短期”，输入框清空 */
   clearTimeout(armTimer); cancelPress(); render();
 };
 
@@ -2309,7 +2338,7 @@ async function hardDeleteIds(ids) {
     const part = batch.slice(i, i + 100);
     const rows = await api(TABLE + "?user_id=eq." + session.user.id + "&deleted=eq.true&id=in.(" + part.join(",") + ")",
               { method: "DELETE", headers: { Prefer: "return=representation" } });
-    if (!rows) { part.forEach(id => forgetTask(id)); n += part.length; continue; }   /* 云端没回显：按全删算，对账会兜底 */
+    if (!Array.isArray(rows)) throw new Error("云端没回话");   /* 云端没回一份看得懂的清单：不知道删没删成，不能报成功（上面会提示失败，再把最近删除重新读一遍） */
     const goneIds = {};
     for (const r of rows) goneIds[r.id] = 1;
     part.forEach(id => { if (goneIds[id]) { forgetTask(id); n++; } });               /* 没删掉的（别的设备刚恢复了）：本机记号留着，云端那条还活着 */
@@ -2317,7 +2346,8 @@ async function hardDeleteIds(ids) {
   for (const id of odd) {                       /* id 里带怪字符的：单独删，稳一点 */
     const rows = await api(TABLE + "?user_id=eq." + session.user.id + "&id=eq." + encodeURIComponent(id) + "&deleted=eq.true",
               { method: "DELETE", headers: { Prefer: "return=representation" } });
-    if (!rows || rows.length) { forgetTask(id); n++; }
+    if (!Array.isArray(rows)) throw new Error("云端没回话");
+    if (rows.length) { forgetTask(id); n++; }
   }
   return n;
 }
@@ -2361,13 +2391,14 @@ $("binEmpty").onclick = emptyBin;
 $("bin").addEventListener("click", (e) => { if (e.target === $("bin")) closeBin(); });
 
 /* 网页改版了自动换新：每 5 秒看一眼线上是不是新版本，免得一直跑着旧代码。
-   只在你没打字、没开二级页面、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
+   只在你没打字、没开二级页面、没开“最近删除”或登录框、没有没传上去的改动时才刷新；数据都存在本机，刷新不会丢。 */
 const APP_VER = (document.querySelector('meta[name="app-ver"]') || {}).content || "";
 let verChecking = false, verFound = false;        /* verFound：已经发现新版、正等着刷新，这段时间不再重复查、重复提示 */
+const dialogOpen = () => !$("bin").classList.contains("hide") || !$("dlg").classList.contains("hide");   /* “最近删除”或登录框正开着 */
 async function checkVersion() {
   if (verChecking || verFound || !navigator.onLine) return;
   if (document.visibilityState !== "visible") return;
-  if (detailId !== null || dg || press) return;        /* 正在看详情 / 正在拖动 */
+  if (detailId !== null || dg || press || dialogOpen()) return;   /* 正在看详情 / 正在拖动 / 开着“最近删除”或登录框 */
   if ($("input").value.trim()) return;                  /* 正在打字 */
   if (hasUnsent() || syncing) return;                   /* 有改动还没传上去，先别动 */
   verChecking = true;
@@ -2389,12 +2420,12 @@ async function checkVersion() {
   } catch (e) {} finally { verChecking = false; }
 }
 /* 刷新前先看一眼：同步、上传、清空正在跑（可能正写到本机存档的半截），
-   或者你正在打字、看详情、拖动 —— 都先等它停下来，绝不在半截上刷新。
+   或者你正在打字、看详情、拖动、翻“最近删除”、输账号密码 —— 都先等它停下来，绝不在半截上刷新。
    等了 30 秒还没空下来：这次先不更新，5 秒后会再看一遍。 */
 async function reloadWhenIdle() {
   const t0 = Date.now();
   const busy = () => syncing || pushing || lockHeld || !!writingLocal || dg || press ||
-                       detailId !== null || $("input").value.trim();
+                       detailId !== null || dialogOpen() || $("input").value.trim();
   while (busy()) {
     if (Date.now() - t0 > 30000) { verFound = false; return; }
     await new Promise(r => setTimeout(r, 200));
