@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="99"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="100"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -706,7 +706,8 @@ function signOut(silent, quiet) {
   if (keep) keptInMemory = true;
   gone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   syncOk();                                       /* 越等越久、操作失败的记号也归零：重新登录后马上就能传 */
-  if (!keep) { localSave(); clearMaps(); }
+  let cleared = true;                                /* 本机存档清掉了吗（本机存不进去时就清不掉） */
+  if (!keep) { localSave(); clearMaps(); cleared = !storeBroken; }
   try {                                   /* 下次登录必定先对一次账 */
     localStorage.removeItem(RECON_KEY);
   } catch (e) {}
@@ -714,9 +715,9 @@ function signOut(silent, quiet) {
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
   if (keep) toast("登录已过期；还有 " + left + " 项改动没传完，本机又存不进去，它们只留在这个网页里 —— 别关、别刷新，重新登录后会自动补传", 9000, "bad");
-  else if (stashed > 0) toast((kicked ? "登录已过期" : "已退出") + "，本机已清空；" +          /* 另一个窗口点的退出：说“已退出”，不说“登录已过期” */
+  else if (stashed > 0) toast((kicked ? "登录已过期" : "已退出") + (cleared ? "，本机已清空；" : "，但本机存档没能清掉；") +   /* 另一个窗口点的退出：说“已退出”，不说“登录已过期” */
                      "还有 " + stashed + " 项改动没传上去，已暂存，" + (kicked ? "重新登录" : "登录") + "后自动补传", 6000, "bad");
-  else if (!silent) toast("已退出，本机已清空");
+  else if (!silent) toast(cleared ? "已退出，本机已清空" : "已退出，但本机存档没能清掉（这台设备存不进去）", cleared ? 3500 : 9000, cleared ? "" : "bad");
   else if (!quiet) toast("登录已过期，请重新登录", 5000, "bad");   /* 被踢下线（登录过期）：没有暂存改动也要说一声，不然输入框忽然锁回去没人知道为什么 */
 }
 /* 令牌快过期时自动续期。跨标签共用一把锁：一个标签刷新完，其他标签直接复用新令牌。 */
@@ -845,6 +846,8 @@ function applyRow(r, force, keepCopy) {
     const i = S.tasks.findIndex(x => x.id === r.id);
     const oldText = i >= 0 ? S.tasks[i].text : "";          /* 先记下内容：下面要把它从列表里拿掉 */
     const fresh = i >= 0 || !tomb[r.id] || base[r.id] !== r.rev || !!dirty[r.id];   /* 本机是不是还没照办 */
+    /* 正开着它的详情页、框里还有没到点存的字：先存进这条，下面才会跟着另存（和"被清理"那条路一个办法） */
+    if (detailId === r.id && i >= 0) saveDetailText();
     const mine = dirty[r.id];
     /* 本机这条还有没传上去的修改：不能连你写的字一起悄悄吞掉。
        整条另存成一条新任务留在列表里，原任务照删 —— 别的设备的删除照样算数，你的修改也留着。 */
@@ -2141,8 +2144,8 @@ function endDrag(cancel) {
 }
 
 /* ============ 事件 ============ */
-/* 没登录 = 整页只读：点输入框、点加号、勾选、删除、拖动、点开二级页面改文字，
-   统统不许动，直接弹登录框。断网没关系——登录状态存在本机，
+/* 没登录 = 整页只读：点输入框、点加号、勾选、删除、点开二级页面改文字，
+   统统不许动，直接弹登录框；拖动只是拖不动，不弹框。断网没关系——登录状态存在本机，
    断网时照样算"已登录"，可以正常用。 */
 function needLogin() {
   if (signedIn) return false;
