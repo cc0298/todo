@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="98"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="99"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22%E6%88%91%E7%9A%84%E5%BE%85%E5%8A%9E%22%2C%22short_name%22%3A%22%E5%BE%85%E5%8A%9E%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -509,8 +509,30 @@ function adoptShared(x) {
   if (storeBroken) { applyLocalOps({ S: S, dirty: dirty, base: base, tomb: tomb }, pendingOps); return; }
   const next = x || readShared();
   applyLocalOps(next, pendingOps);                  /* 本标签刚点下、还在排队的操作不能被远端回写盖掉 */
+  const opened = detailId === null ? null : S.tasks.find(t => t.id === detailId);   /* 详情页正开着的那一条：换状态之前先记下 */
   S = next.S; dirty = next.dirty; base = next.base; tomb = next.tomb;
   revSeen = next.revSeen; cntSeen = next.cntSeen;
+  if (opened && !S.tasks.some(t => t.id === opened.id)) detailTaskVanished(opened);   /* 这一条已经被删掉了（另一个窗口，或者别的设备） */
+}
+/* 详情页正开着的那一条，被删掉了（本机存档里已经没有它）。
+   不处理的话，详情页还开着、却已经没有这条任务：你接着打的字存不进任何地方，关掉就没了。
+   所以马上把详情页关掉、说清楚；框里还有没存上的字，先另存成一条新任务（和"被清理"那条路一个办法）。 */
+function detailTaskVanished(old) {
+  const v = $("dtText").value.trim();
+  detailId = null; clearTimeout(dtTimer); dtTimer = null;
+  $("detail").classList.add("hide");
+  if (!signedIn) return;
+  if (v && v !== old.text) {
+    const copy = { id: uid(), text: v, done: old.done, long: old.long,
+                   createdAt: old.createdAt, doneAt: old.doneAt, order: old.order || 0 };
+    S.tasks.unshift(copy);
+    scheduleSave(copy.id);
+    toast("这条任务已被删除；你在详情页里打的字已另存为一条新任务", 7000, "bad");
+    noteProblem("「" + shortText(copy.text) + "」已被删除", "你当时正开着它的详情页。刚打的字没有丢，已经另存成一条新任务，还在列表里。");
+  } else {
+    toast("这条任务已被删除", 5000, "bad");
+    noteProblem("「" + shortText(old.text) + "」已被删除", "你当时正开着这条任务的详情页，所以页面关掉了。删错了可以去齿轮里的「最近删除」恢复。");
+  }
 }
 /* 把一批本机操作立刻合并进本机存档，不等锁。
    只在这把锁正被"本标签自己"占着的时候用（多半是同步正在等网络，要好几秒）：
@@ -604,7 +626,7 @@ function stashUnsent() {
       owner: session && session.user ? session.user.id : null,
       S: S, dirty: dirty, base: base, tomb: tomb, at: Date.now()
     }));
-  } catch (e) { return 0; }
+  } catch (e) { storeFail(); return -1; }            /* 没存上（本机存不进去）：告诉上面，不能当成“没有要暂存的” */
   return n;
 }
 function restoreStash() {
@@ -627,6 +649,9 @@ function setSession(j) {
     expires_at: Date.now() + (j.expires_in || 3600) * 1000, user: j.user
   };
   saveSession(session); signedIn = true; refreshDot(); refreshAuthDot();
+  if (keptInMemory) {                              /* 上次被踢下线时改动没处存，只留在这个网页的内存里：现在先试着写进本机存档（还是存不进去，就继续留在内存里） */
+    keptInMemory = false; localSave(); saveMaps();
+  }
   restoreStash();                                 /* 上次被踢时存下的没传完的改动：同一个账号登录就放回来 */
   return session;
 }
@@ -645,21 +670,29 @@ async function refreshAfter401(gen) {
 async function signIn(email, password) {
   return setSession(await authPost("token?grant_type=password", { email, password }));
 }
+let keptInMemory = false;                          /* 上次被踢下线时，没传完的改动没处存，只留在这个网页的内存里（见下面 signOut） */
 function signOut(silent, quiet) {
   if (detailId !== null) saveDetailText();          /* 二级页面里刚打的字还没到防抖：先存上，再走下面的暂存 */
+  const stashed = stashUnsent();                   /* 还没传上去的改动：先另存一份，绝不跟着本机一起清掉。要在动任何东西之前做 */
+  const kicked = !!(silent && !quiet);
+  const left = Object.keys(dirty).length;          /* 没传完的改动有几项（下面提示要用） */
+  if (stashed < 0 && !kicked) {                    /* 你自己点的退出，可这些改动没处存（本机存不进去）：先不退 —— 退了它们就没了 */
+    toast("还有 " + left + " 项改动没传完，本机又存不进去，现在退出它们就没了。先点“手动备份”，传完再退出", 9000, "bad");
+    return;
+  }
+  const keep = stashed < 0;                        /* 被踢下线（登录失效）不能不退，改动又没处存：先留在内存里不清，重新登录后自动补传 */
   $("input").value = "";                            /* 输入框里没提交的字也不留：免得串到下一个账号，也免得卡住自动换版本 */
   typingId = null;                                  /* "正在打的这一条"的记号也要清掉：不然退出再登录后接着打字，会打回上一条里、把它的字盖掉 */
   authGen++;                                       /* 正在进行的同步全部作废 */
   pendingOps = [];                                 /* 退出后，排队中的本机操作也不许再写回来 */
-  const stashed = stashUnsent();                   /* 还没传上去的改动：先另存一份，绝不跟着本机一起清掉 */
   /* 被踢下线、或者退出时还有没传完的改动：记个记号，下次登录成功后留一条待办让你知道发生过什么 */
-  const kicked = !!(silent && !quiet);
-  if (kicked || stashed) { try { localStorage.setItem(KICK_KEY, JSON.stringify({ at: Date.now(), n: stashed, kicked: kicked })); } catch (e) {} }
+  if (kicked || stashed > 0) { try { localStorage.setItem(KICK_KEY, JSON.stringify({ at: Date.now(), n: Math.max(stashed, 0), kicked: kicked })); } catch (e) {} }
   else { try { localStorage.removeItem(KICK_KEY); } catch (e) {} }
   session = null; signedIn = false; saveSession(null);
   /* 没登录 = 这台设备上什么都不留：待办全部清空，下次登录原样从云端拿回来。
      （自己点的退出、登录过期被踢，都一样。）
-     唯一的例外：还有没传上去的改动 —— 那些已经另存，登录后自动补传。 */
+     唯一的例外：还有没传上去的改动 —— 那些已经另存，登录后自动补传。
+     再一个例外：被踢下线时那些改动没处存（本机存不进去）—— 先留在内存里不清，登录后自动补传。 */
   clearTimeout(saveTimer); clearTimeout(dtTimer);
   armId = null; clearTimeout(armTimer);
   if (detailId !== null) { detailId = null; $("detail").classList.add("hide"); }
@@ -669,17 +702,19 @@ function signOut(silent, quiet) {
   if (!$("bin").classList.contains("hide")) {
     $("bin").classList.add("hide"); $("binList").innerHTML = ""; $("binMsg").textContent = "";
   }
-  S = { v: 3, tasks: [] };
+  if (!keep) S = { v: 3, tasks: [] };
+  if (keep) keptInMemory = true;
   gone = {}; reconTryAt = 0; reconIdle = 0; idleTicks = 0;   /* "云端已确认没了"的记号、对账的进度，都不留 */
   syncOk();                                       /* 越等越久、操作失败的记号也归零：重新登录后马上就能传 */
-  localSave(); clearMaps();
+  if (!keep) { localSave(); clearMaps(); }
   try {                                   /* 下次登录必定先对一次账 */
     localStorage.removeItem(RECON_KEY);
   } catch (e) {}
   render();
   refreshAuthDot();
   setSync("no", "点这里登录，登录后自动同步");
-  if (stashed) toast((kicked ? "登录已过期" : "已退出") + "，本机已清空；" +          /* 另一个窗口点的退出：说“已退出”，不说“登录已过期” */
+  if (keep) toast("登录已过期；还有 " + left + " 项改动没传完，本机又存不进去，它们只留在这个网页里 —— 别关、别刷新，重新登录后会自动补传", 9000, "bad");
+  else if (stashed > 0) toast((kicked ? "登录已过期" : "已退出") + "，本机已清空；" +          /* 另一个窗口点的退出：说“已退出”，不说“登录已过期” */
                      "还有 " + stashed + " 项改动没传上去，已暂存，" + (kicked ? "重新登录" : "登录") + "后自动补传", 6000, "bad");
   else if (!silent) toast("已退出，本机已清空");
   else if (!quiet) toast("登录已过期，请重新登录", 5000, "bad");   /* 被踢下线（登录过期）：没有暂存改动也要说一声，不然输入框忽然锁回去没人知道为什么 */
