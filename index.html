@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="102"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="103"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22todo%22%2C%22short_name%22%3A%22todo%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -158,9 +158,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 /* ---------- 右下角的圆“+”：平时只露它，点一下输入框才出来 ----------
    它浮在列表上面，不占一行。列表最底下给它留出一块（.list.fabroom），
    翻到底时最后一条停在它上面，不会被它盖住。
-   它的上沿离屏幕底 20 + 56 = 76 像素，列表底下留 88 像素（多 12 像素余量）。 */
+   它的上沿离屏幕底 20 + 56 = 76 像素，列表底下留 88 像素（多 12 像素余量）。
+   右边：圆“+”的右边离任务行的右边线 8 像素，不贴着线。
+   （任务行的右边离窗口边 = 左右留白 + 列表滚动条（电脑上滚动条占 10 像素）；手机上滚动条不占位、离屏幕边 20 像素，见下面 @media，
+     本来就在任务行里面，和 102 版一样没动。） */
 .fab {
-  position: fixed; right: max(20px, calc(var(--gut) + 8px)); bottom: calc(20px + env(safe-area-inset-bottom));
+  position: fixed; right: calc(var(--gut) + 18px); bottom: calc(20px + env(safe-area-inset-bottom));
   width: 56px; height: 56px; border-radius: 50%; z-index: 20;
   display: grid; place-items: center; background: #f4f5fa; color: var(--brand);
   box-shadow: 0 4px 14px rgba(20,30,80,.26);
@@ -243,6 +246,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .list { padding-top: 4px; padding-bottom: 8px; }
   .row { gap: 14px; padding: 0 10px 0 16px; }
   .add { margin-top: 4px; margin-bottom: calc(14px + env(safe-area-inset-bottom)); height: 50px; }
+  .fab { right: 20px; }                        /* 手机上：离屏幕右边 20 像素（和 102 版一样，没动） */
   .del { opacity: 1; }
   .menu { top: 60px; right: 12px; }
   .toast-wrap { bottom: 80px; }
