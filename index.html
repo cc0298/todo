@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="101"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="102"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22todo%22%2C%22short_name%22%3A%22todo%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%22%2C%22sizes%22%3A%22512x512%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -155,6 +155,29 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .add input { flex: 1; min-width: 0; height: 100%; font-size: 16px; color: var(--text); }
 .add input::placeholder { color: #6d7890; }
 
+/* ---------- 右下角的圆“+”：平时只露它，点一下输入框才出来 ----------
+   它浮在列表上面，不占一行。列表最底下给它留出一块（.list.fabroom），
+   翻到底时最后一条停在它上面，不会被它盖住。
+   它的上沿离屏幕底 20 + 56 = 76 像素，列表底下留 88 像素（多 12 像素余量）。 */
+.fab {
+  position: fixed; right: max(20px, calc(var(--gut) + 8px)); bottom: calc(20px + env(safe-area-inset-bottom));
+  width: 56px; height: 56px; border-radius: 50%; z-index: 20;
+  display: grid; place-items: center; background: #f4f5fa; color: var(--brand);
+  box-shadow: 0 4px 14px rgba(20,30,80,.26);
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: background .15s, transform .12s;
+}
+.fab:hover { background: #fff; }
+.fab:active { transform: scale(.94); }
+.fab::before, .fab::after {
+  content: ""; position: absolute; left: 50%; top: 50%; background: currentColor; border-radius: 2px;
+  transform: translate(-50%, -50%);
+}
+.fab::before { width: 24px; height: 2px; }
+.fab::after { width: 2px; height: 24px; }
+#addForm:not(.hide) + .fab { display: none; }        /* 输入框露出来的时候，圆“+”让位 */
+.list.fabroom { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+
 /* ---------- 任务行 ---------- */
 .list { flex: 1; overflow-y: auto; padding: 4px var(--gut) 14px; scrollbar-width: thin; }
 .row {
@@ -247,10 +270,12 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   <div class="list" id="list"></div>
   <div class="rules" id="rules"></div>
 
-  <form class="add" id="addForm" autocomplete="off">
+  <form class="add hide" id="addForm" autocomplete="off">
     <button class="plus" type="submit" aria-label="添加"></button>
     <input id="input" placeholder="添加任务" enterkeyhint="done">
   </form>
+  <!-- 平时只露右下角这个圆“+”；点了它，上面的输入框才出来 -->
+  <button class="fab" id="fab" type="button" aria-label="添加任务"></button>
 
   <div class="menu hide" id="menu">
     <button id="btnLogout" aria-label="账号"><span class="led" id="ledAuth"></span><span id="authText">退出登录</span></button>
@@ -683,6 +708,7 @@ function signOut(silent, quiet) {
   const keep = stashed < 0;                        /* 被踢下线（登录失效）不能不退，改动又没处存：先留在内存里不清，重新登录后自动补传 */
   $("input").value = "";                            /* 输入框里没提交的字也不留：免得串到下一个账号，也免得卡住自动换版本 */
   typingId = null;                                  /* "正在打的这一条"的记号也要清掉：不然退出再登录后接着打字，会打回上一条里、把它的字盖掉 */
+  addOpen = false;                                  /* 输入框也收起来 */
   authGen++;                                       /* 正在进行的同步全部作废 */
   pendingOps = [];                                 /* 退出后，排队中的本机操作也不许再写回来 */
   /* 被踢下线、或者退出时还有没传完的改动：记个记号，下次登录成功后留一条待办让你知道发生过什么 */
@@ -1673,6 +1699,18 @@ function shown() {
   });
 }
 
+/* ---------- 添加框平时收着 ----------
+   以前：输入框一直在屏幕底下。
+   现在：平时只在右下角露一个圆“+”；点了它，输入框才出来、键盘才弹。
+         点到别处 = 这一条打完了：输入框收起、键盘收起。
+   开着的时候打的字照样“边打边存”（见下面 typingSync），所以收起不会丢字。 */
+let addOpen = false;                                  /* 输入框现在露出来了吗 */
+function syncAddBar() {                               /* 按现在的状态摆好：输入框、圆“+”、列表底下留的空 */
+  const open = addOpen && ui.view !== "done";         /* “完成”页不放输入框：在这儿打字，新任务会跑到“短期”，看着像丢了 */
+  $("addForm").classList.toggle("hide", !open);
+  $("fab").classList.toggle("hide", ui.view === "done");
+  $("list").classList.toggle("fabroom", !open && ui.view !== "done");   /* 圆“+”露在外面，列表底下才要留空 */
+}
 /* ============ 渲染 ============ */
 function fullDate(ts) {                       /* 二级页面里用：连几点几分都写出来 */
   if (!ts) return "—";
@@ -1697,7 +1735,7 @@ function render() {
     '</div>').join("");
 
   $("input").placeholder = !signedIn ? "登录后才能添加任务" : (ui.view === "long" ? "添加长期任务" : "添加任务");
-  $("addForm").classList.toggle("hide", ui.view === "done");   /* “完成”页不放输入框：在这儿打字，新任务会跑到“短期”，看着像丢了 */
+  syncAddBar();
   layoutRules();
 }
 
@@ -1756,7 +1794,7 @@ function addTask(text) {
    typingId = 输入框里正在打的那一条；点了"完成"或删光就清空。 */
 let typingId = null;
 function typingSync() {
-  if (!signedIn) return;
+  if (!signedIn || !addOpen) return;              /* 输入框已经收起了：收起之后输入法才落进来的那几个字不算，别建进去 */
   const v = $("input").value;
   if (!v.trim()) {                                 /* 删光了 / 只剩空格：这条不要了 */
     const at = typingId ? S.tasks.findIndex(x => x.id === typingId) : -1;
@@ -1781,6 +1819,31 @@ function typingSync() {
     scheduleSave(typingId, ["text"]);
   }
   render();
+}
+/* 点圆“+”（电脑上按 N 键一样）：输入框露出来，光标进去，键盘弹出。
+   光标必须在点的那一下里马上进去：慢一步（放进定时器里），手机键盘就不肯出来。 */
+function openAdd() {
+  if (ui.view === "done" || needLogin()) return;     /* “完成”页不加任务；没登录：弹登录框 */
+  const inp = $("input");
+  if (addOpen) { inp.focus(); return; }
+  typingId = null; inp.value = "";                   /* 每次打开都从空框开始：收起之后才落进来的字，不带进下一次 */
+  addOpen = true;
+  syncAddBar();
+  inp.focus();
+  layoutRules();
+}
+/* 输入框收起（点到别处、光标离开输入框）：键盘收起、框清空。
+   打了一半的那条不用管：它早就边打边存进列表里了。 */
+function closeAdd() {
+  if (!addOpen) return;
+  addOpen = false;
+  typingId = null;
+  const inp = $("input");
+  inp.blur();
+  inp.value = "";
+  syncAddBar();
+  layoutRules();
+  setTimeout(() => { if (!addOpen) inp.value = ""; }, 0);   /* 失焦那一下，输入法可能才把没上屏的拼音落进框里：再清一次 */
 }
 function toggle(id) {
   if (needLogin()) return;                          /* 没登录：不许勾 */
@@ -2169,6 +2232,15 @@ $("input").addEventListener("input", () => { if (!imeOn) typingSync(); });
 $("input").addEventListener("compositionend", () => { setTimeout(typingSync, 0); });   /* 拼音上屏了再同步一次 */
 $("input").addEventListener("focus", () => { if (needLogin()) $("input").blur(); });
 $("input").addEventListener("click", () => { needLogin(); });
+$("fab").onclick = openAdd;
+/* 输入框开着时，手指或鼠标点到别处（输入框自己身上除外）= 这一条打完了：收起。
+   在手指刚按下去的时候就收：键盘先下去、列表先变长，这一下点的还是原来那条任务。 */
+document.addEventListener("pointerdown", (e) => { if (addOpen && !e.target.closest("#addForm")) closeAdd(); }, true);
+/* 光标自己离开输入框（电脑上按 Tab、Esc，点到别的能打字的地方）也一样收起；在输入框和它左边的加号之间来回不算 */
+$("addForm").addEventListener("focusout", (e) => {
+  const to = e.relatedTarget;
+  if (addOpen && !(to && to.closest && to.closest("#addForm"))) closeAdd();
+});
 
 $("list").onclick = (e) => {
   if (suppressClick) { e.preventDefault(); return; }
@@ -2201,6 +2273,7 @@ $("list").addEventListener("touchend", (e) => {
 $("seg").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   ui.view = b.dataset.v; armId = null;
+  if (addOpen) closeAdd();                           /* 切页 = 这一条打完了：输入框收起。手指点的时候上面“点别处”那一步已经收过；这里再兜一次，读屏软件那种直接点、没有“按下去”的也收 */
   if (ui.view === "done" && typingId) { typingId = null; $("input").value = ""; }   /* 切到“完成”页 = 这一条打完了：它早就存进“短期”，输入框清空 */
   clearTimeout(armTimer); cancelPress(); render();
 };
@@ -2519,7 +2592,7 @@ document.addEventListener("keydown", (e) => {
   if (typing) return;
   /* 弹窗开着时别绕过遮罩去点输入框：最近删除或二级页面开着时按 n 不生效 */
   if (!$("bin").classList.contains("hide") || detailId !== null) return;
-  if (e.key === "n" || e.key === "N") { e.preventDefault(); $("input").focus(); }
+  if (e.key === "n" || e.key === "N") { e.preventDefault(); openAdd(); }   /* 和点右下角的圆“+”一样 */
 });
 
 /* ============ 启动 ============ */
