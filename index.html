@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="104"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="105"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22todo%22%2C%22short_name%22%3A%22todo%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%3Fv%3D2%22%2C%22sizes%22%3A%221024x1024%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1811,7 +1811,8 @@ function typingSync() {
     typingId = null; return;
   }
   let t = typingId ? S.tasks.find(x => x.id === typingId) : null;
-  if (!t) {                                        /* 第一个字：建这条待办 */
+  const first = !t;                                /* 是不是这条的第一个字 */
+  if (first) {                                     /* 第一个字：建这条待办 */
     typingId = uid();
     t = { id: typingId, text: v, done: false, long: ui.view === "long",
           createdAt: Date.now(), doneAt: null, order: nextOrder() };
@@ -1823,6 +1824,9 @@ function typingSync() {
     scheduleSave(typingId, ["text"]);
   }
   render();
+  /* 第一个字打下去时，列表要是停在很下面，新任务在最顶上，你看不见自己在打什么：跳到最顶上，亲眼看着字进去。
+     （只在建新任务的那一下跳；继续打字、按回车、翻着看别的时候都不动你的位置。） */
+  if (first) $("list").scrollTop = 0;
 }
 /* 点圆“+”（电脑上按 N 键一样）：输入框露出来，光标进去，键盘弹出。
    光标必须在点的那一下里马上进去：慢一步（放进定时器里），手机键盘就不肯出来。 */
