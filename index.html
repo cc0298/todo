@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b71c0">
-<meta name="app-ver" content="106"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
+<meta name="app-ver" content="107"> <!-- 每次发布都换成新的编号：已打开的旧页面靠它识别新版。 -->
 <!-- 让网页可以被“安装为应用”：安装后任务栏改用大图标，不再发糊。清单直接写在网页里；图标单独放在 icon.png -->
 <link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22todo%22%2C%22short_name%22%3A%22todo%22%2C%22id%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22start_url%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22scope%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%235b71c0%22%2C%22theme_color%22%3A%22%235b71c0%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22https%3A%2F%2Fcc0298.github.io%2Ftodo%2Ficon.png%3Fv%3D2%22%2C%22sizes%22%3A%221024x1024%22%2C%22type%22%3A%22image%2Fpng%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 
@@ -1452,7 +1452,7 @@ let redKey = "", redAt = 0, redNoted = false;   /* 这次红灯的原因（不�
 function noteRed(why) {
   const head = "⚠️ " + why;
   if (S.tasks.some(t => !t.done && String(t.text || "").split("\n")[0] === head)) return;
-  const ids = Object.keys(dirty);
+  const ids = Object.keys(dirty).filter(id => !isNoteId(id));   /* ⚠️ 提醒本身不算“改动”，免得套娃 */
   const stuck = ids.length ? "\n当时还有 " + ids.length + " 条改动没传上去：" +
     ids.slice(0, 8).map(id => {
       const t = S.tasks.find(x => x.id === id);
@@ -1727,7 +1727,7 @@ function render() {
     b.querySelector(".n").textContent = tasksOf(b.dataset.v).length || "";
   });
 
-  const arr = shownForRender();
+  const arr = shown();
   $("list").innerHTML = arr.map(t =>
     '<div class="row' + (t.done ? " done" : "") + '" data-id="' + esc(t.id) + '">' +
       '<button class="chk" data-act="toggle" aria-label="完成"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></button>' +
@@ -1880,46 +1880,12 @@ function playDoneSound() {
     else if (soundCtx.resume) soundCtx.resume().then(ring).catch(() => {});
   } catch (_) {}
 }
-/* 打勾后让这一行在屏幕原位多停 0.3 秒（先看到勾变了再移走）：
-   数据与 scheduleSave 早就照原样办完，这里只管“画出来的时候晚 0.3 秒撤掉”。
-   连着勾几条会先一起留在原位，停手 0.3 秒再一起收走；拖动或长按时推迟刷新，绝不动列表。 */
-const holdInfo = {};
-let toggleHoldTimer = 0;
-function shownForRender() {
-  const base = shown();
-  const now = Date.now(), extra = [];
-  for (const id in holdInfo) {
-    const h = holdInfo[id];
-    if (!h || now >= h.until) { delete holdInfo[id]; continue; }
-    if (h.view !== ui.view || base.some(x => x.id === id)) continue;
-    const t = S.tasks.find(x => x.id === id);
-    if (t) extra.push({ t, pos: h.pos });
-  }
-  extra.sort((a, b) => a.pos - b.pos);
-  extra.forEach(e => base.splice(Math.min(e.pos, base.length), 0, e.t));
-  return base;
-}
-function flushToggleHold() {
-  if (dg || press) { toggleHoldTimer = setTimeout(flushToggleHold, 200); return; }
-  toggleHoldTimer = 0;
-  render();
-}
 function toggle(id) {
   if (needLogin()) return;                          /* 没登录：不许勾 */
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   t.done = !t.done; t.doneAt = t.done ? Date.now() : null;
   scheduleSave(id, ["done", "done_at"]);
   playDoneSound();
-  const willLeave = (ui.view === "done") ? !t.done : t.done;
-  const rowPos = rowIndexOf(id);
-  if (willLeave && rowPos >= 0) {
-    const prev = holdInfo[id];
-    holdInfo[id] = { until: Date.now() + 300, view: ui.view, pos: (prev && prev.view === ui.view) ? prev.pos : rowPos };
-    clearTimeout(toggleHoldTimer);
-    toggleHoldTimer = setTimeout(flushToggleHold, 310);
-  } else {
-    delete holdInfo[id];
-  }
   render();
 }
 let armId = null, armTimer = null, armCool = 0, armCoolRow = -1;
